@@ -670,6 +670,11 @@ func (s *providerAuthService) authenticateBackend(appID, credential string) bool
 	return matched == 1
 }
 
+func (s *providerAuthService) grantPrincipalAvailable(grant map[string]any) bool {
+	return s != nil && s.db != nil && s.db.authService != nil &&
+		s.db.authService.ValidateUserPrincipal(toString(grant["principal_id"])) == nil
+}
+
 func (s *providerAuthService) identityGrant(appID, backendCredential, grantID string) (*ProviderIdentityGrant, error) {
 	if !s.authenticateBackend(appID, backendCredential) {
 		return nil, providerError("backend_unauthorized", "backend authentication failed", 401)
@@ -677,7 +682,8 @@ func (s *providerAuthService) identityGrant(appID, backendCredential, grantID st
 	unlock := s.lockGrant(grantID)
 	defer unlock()
 	grant, err := s.db.Table(systemAuthProviderGrantTableName).Get(grantID)
-	if err != nil || grant == nil || toString(grant["app_id"]) != appID || toString(grant["state"]) != "active" {
+	if err != nil || grant == nil || toString(grant["app_id"]) != appID || toString(grant["state"]) != "active" ||
+		!s.grantPrincipalAvailable(grant) {
 		return nil, providerError("grant_not_found", "provider grant not found", 404)
 	}
 	registration, registrationErr := s.db.Table(systemAuthProviderRegistrationTableName).Get(toString(grant["registration_id"]))
@@ -718,6 +724,9 @@ func (s *providerAuthService) tokenLease(ctx context.Context, appID, backendCred
 	}
 	if toString(row["state"]) != "active" {
 		return nil, providerError("reconnect_required", "provider grant requires reconnection", 409)
+	}
+	if !s.grantPrincipalAvailable(row) {
+		return nil, providerError("grant_not_found", "provider grant not found", 404)
 	}
 	granted := storedStrings(row["granted_scopes"])
 	if !scopeSubset(requiredScopes, granted) {
@@ -786,7 +795,8 @@ func (s *providerAuthService) tokenLease(ctx context.Context, appID, backendCred
 			toString(current["app_id"]) != appID ||
 			toString(current["principal_id"]) != toString(row["principal_id"]) ||
 			toString(current["identity_id"]) != toString(row["identity_id"]) ||
-			toString(current["registration_id"]) != toString(row["registration_id"]) {
+			toString(current["registration_id"]) != toString(row["registration_id"]) ||
+			!s.grantPrincipalAvailable(current) {
 			return nil, providerError("reconnect_required", "provider grant requires reconnection", 409, currentErr)
 		}
 		identity, identityErr := s.db.Table(systemAuthIdentityTableName).Get(toString(current["identity_id"]))
