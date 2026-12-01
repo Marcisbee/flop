@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/marcisbee/flop/internal/failpoint"
 	"github.com/marcisbee/flop/internal/reqtrace"
@@ -4292,6 +4294,21 @@ func toString(v interface{}) string {
 
 func validateFieldValue(field *schema.CompiledField, value interface{}) error {
 	switch field.Kind {
+	case schema.KindString:
+		s := toString(value)
+		length := utf8.RuneCountInString(s)
+		if field.MinLen != nil && length < *field.MinLen {
+			return fmt.Errorf("field %q must contain at least %d Unicode characters", field.Name, *field.MinLen)
+		}
+		if field.MaxLen != nil && length > *field.MaxLen {
+			return fmt.Errorf("field %q must contain at most %d Unicode characters", field.Name, *field.MaxLen)
+		}
+		if !field.MatchesPattern(s) {
+			return fmt.Errorf("field %q does not match the required pattern", field.Name)
+		}
+		if field.Format == "email" && !validEmailAddress(s) {
+			return fmt.Errorf("field %q must be a valid email address", field.Name)
+		}
 	case schema.KindEnum:
 		if len(field.EnumValues) > 0 {
 			s := toString(value)
@@ -4336,6 +4353,18 @@ func validateFieldValue(field *schema.CompiledField, value interface{}) error {
 		}
 	}
 	return nil
+}
+
+func validEmailAddress(value string) bool {
+	if value == "" || len(value) > 254 || strings.ContainsAny(value, "\r\n") {
+		return false
+	}
+	at := strings.LastIndexByte(value, '@')
+	if at <= 0 || at == len(value)-1 {
+		return false
+	}
+	address, err := mail.ParseAddress(value)
+	return err == nil && address.Address == value
 }
 
 func toNumber(v interface{}) (float64, bool) {

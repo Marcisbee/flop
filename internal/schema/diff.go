@@ -4,7 +4,7 @@ import "fmt"
 
 // SchemaChange describes a difference between two schema versions.
 type SchemaChange struct {
-	Type    string // "added", "removed", "typeChanged"
+	Type    string // "added", "removed", "typeChanged", "constraintsChanged"
 	Field   string
 	OldType string
 	NewType string
@@ -43,6 +43,8 @@ func DiffSchemas(stored *StoredSchema, current *CompiledSchema) []SchemaChange {
 				OldType: old.Type,
 				NewType: string(field.Kind),
 			})
+		} else if !stringConstraintsEqual(old, field) {
+			changes = append(changes, SchemaChange{Type: "constraintsChanged", Field: name})
 		}
 	}
 
@@ -61,8 +63,25 @@ func SchemasEqual(stored *StoredSchema, current *CompiledSchema) bool {
 		if stored.Columns[i].Type != string(current.Fields[i].Kind) {
 			return false
 		}
+		if !stringConstraintsEqual(&stored.Columns[i], &current.Fields[i]) {
+			return false
+		}
 	}
 	return true
+}
+
+func stringConstraintsEqual(stored *StoredColumnDef, current *CompiledField) bool {
+	return optionalIntsEqual(stored.MinLen, current.MinLen) &&
+		optionalIntsEqual(stored.MaxLen, current.MaxLen) &&
+		stored.Pattern == current.Pattern &&
+		stored.Format == current.Format
+}
+
+func optionalIntsEqual(left, right *int) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
 }
 
 // ValidateMigration checks schema changes against provided migration steps.
@@ -109,6 +128,8 @@ func ValidateMigration(changes []SchemaChange, migrations []MigrationStep, targe
 					change.Field, change.OldType, change.NewType, targetVersion,
 				))
 			}
+		case "constraintsChanged":
+			// Constraint metadata does not change the stored row shape.
 		}
 	}
 

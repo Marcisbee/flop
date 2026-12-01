@@ -1,5 +1,7 @@
 package schema
 
+import "regexp"
+
 // FieldKind identifies the logical type of a schema field.
 type FieldKind string
 
@@ -72,6 +74,10 @@ type CompiledField struct {
 	DefaultValue     interface{}
 	AutoGenPattern   string // regex source, e.g. "[a-z0-9]{12}"
 	AutoIDStrategy   string // e.g. "uuidv7", "ulid", "nanoid", "random", "autoincrement"
+	MinLen           *int   // minimum Unicode code points for string fields
+	MaxLen           *int   // maximum Unicode code points for string fields
+	Pattern          string // Go regular expression matched against string fields
+	Format           string // named string format, currently "email"
 	BcryptRounds     int
 	RefTableName     string
 	RefField         string
@@ -84,6 +90,15 @@ type CompiledField struct {
 	ImageMaxSize     string
 	ImageFit         string
 	DiscardOriginal  bool
+	compiledPattern  *regexp.Regexp
+}
+
+// MatchesPattern reports whether value satisfies the field's precompiled pattern.
+func (f *CompiledField) MatchesPattern(value string) bool {
+	if f.Pattern == "" {
+		return true
+	}
+	return f.compiledPattern != nil && f.compiledPattern.MatchString(value)
 }
 
 // CompiledSchema is the in-memory representation of a table schema.
@@ -97,6 +112,9 @@ func NewCompiledSchema(fields []CompiledField) *CompiledSchema {
 	fm := make(map[string]*CompiledField, len(fields))
 	cs := &CompiledSchema{Fields: fields, FieldMap: fm}
 	for i := range cs.Fields {
+		if cs.Fields[i].Pattern != "" {
+			cs.Fields[i].compiledPattern = regexp.MustCompile(cs.Fields[i].Pattern)
+		}
 		fm[cs.Fields[i].Name] = &cs.Fields[i]
 	}
 	return cs
@@ -118,6 +136,10 @@ type StoredColumnDef struct {
 	Required *bool       `json:"required,omitempty"`
 	Unique   *bool       `json:"unique,omitempty"`
 	Default  interface{} `json:"default,omitempty"`
+	MinLen   *int        `json:"minLen,omitempty"`
+	MaxLen   *int        `json:"maxLen,omitempty"`
+	Pattern  string      `json:"pattern,omitempty"`
+	Format   string      `json:"format,omitempty"`
 }
 
 // StoredSchema is the JSON-serialized schema in _meta.flop.
@@ -231,8 +253,12 @@ func CompiledToStored(cs *CompiledSchema) *StoredSchema {
 	cols := make([]StoredColumnDef, len(cs.Fields))
 	for i, f := range cs.Fields {
 		col := StoredColumnDef{
-			Name: f.Name,
-			Type: string(f.Kind),
+			Name:    f.Name,
+			Type:    string(f.Kind),
+			MinLen:  cloneInt(f.MinLen),
+			MaxLen:  cloneInt(f.MaxLen),
+			Pattern: f.Pattern,
+			Format:  f.Format,
 		}
 		if f.Required {
 			b := true
@@ -245,4 +271,12 @@ func CompiledToStored(cs *CompiledSchema) *StoredSchema {
 		cols[i] = col
 	}
 	return &StoredSchema{Columns: cols}
+}
+
+func cloneInt(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }

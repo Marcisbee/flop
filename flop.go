@@ -744,12 +744,20 @@ func (b *StringFieldRules) Autogen(p string) *StringFieldRules { b.spec.Autogen 
 func (b *StringFieldRules) Index() *StringFieldRules           { b.spec.Indexed = true; return b }
 func (b *StringFieldRules) FullText() *StringFieldRules        { b.spec.FullText = true; return b }
 func (b *StringFieldRules) Virtual() *StringFieldRules         { b.spec.Virtual = true; return b }
-func (b *StringFieldRules) MinLen(n int) *StringFieldRules     { b.spec.MinLen = &n; return b }
-func (b *StringFieldRules) MaxLen(n int) *StringFieldRules     { b.spec.MaxLen = &n; return b }
+
+// MinLen requires at least n Unicode code points.
+func (b *StringFieldRules) MinLen(n int) *StringFieldRules { b.spec.MinLen = &n; return b }
+
+// MaxLen permits at most n Unicode code points.
+func (b *StringFieldRules) MaxLen(n int) *StringFieldRules { b.spec.MaxLen = &n; return b }
+
+// Pattern requires a Go regular expression match. Anchor expr to require a full-string match.
 func (b *StringFieldRules) Pattern(expr string) *StringFieldRules {
 	b.spec.Pattern = expr
 	return b
 }
+
+// Email requires a single RFC 5322 address of at most 254 bytes, without a display name.
 func (b *StringFieldRules) Email() *StringFieldRules { b.spec.Format = "email"; return b }
 func (b *StringFieldRules) Access(access FieldAccess) *StringFieldRules {
 	b.spec.Access = access
