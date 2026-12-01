@@ -341,6 +341,13 @@ func (fb *FieldBuilder[T]) MaxUploadBytes(n int64) *FieldBuilder[T] {
 	return fb
 }
 
+// MaxImagePixels sets the largest decoded image accepted by this field. Values
+// above the engine's safe ceiling are rejected before decoding.
+func (fb *FieldBuilder[T]) MaxImagePixels(n int64) *FieldBuilder[T] {
+	fb.spec.MaxImagePixels = n
+	return fb
+}
+
 func (fb *FieldBuilder[T]) ImageMax(size string) *FieldBuilder[T] {
 	fb.spec.ImageMaxSize = size
 	return fb
@@ -908,6 +915,13 @@ func (b *FileSingleFieldRules) MaxUploadBytes(n int64) *FileSingleFieldRules {
 	return b
 }
 
+// MaxImagePixels sets the largest decoded image accepted by this field. Values
+// above the engine's safe ceiling are rejected before decoding.
+func (b *FileSingleFieldRules) MaxImagePixels(n int64) *FileSingleFieldRules {
+	b.spec.MaxImagePixels = n
+	return b
+}
+
 func (b *FileSingleFieldRules) ImageMax(size string) *FileSingleFieldRules {
 	b.spec.ImageMaxSize = size
 	return b
@@ -946,6 +960,13 @@ func (b *FileMultiFieldRules) Thumbs(sizes ...string) *FileMultiFieldRules {
 
 func (b *FileMultiFieldRules) MaxUploadBytes(n int64) *FileMultiFieldRules {
 	b.spec.MaxUploadBytes = n
+	return b
+}
+
+// MaxImagePixels sets the largest decoded image accepted by this field. Values
+// above the engine's safe ceiling are rejected before decoding.
+func (b *FileMultiFieldRules) MaxImagePixels(n int64) *FileMultiFieldRules {
+	b.spec.MaxImagePixels = n
 	return b
 }
 
@@ -1643,6 +1664,7 @@ type FieldSpec struct {
 	MimeTypes       []string `json:"mimeTypes,omitempty"`
 	ThumbSizes      []string `json:"thumbSizes,omitempty"`
 	MaxUploadBytes  int64    `json:"maxUploadBytes,omitempty"`
+	MaxImagePixels  int64    `json:"maxImagePixels,omitempty"`
 	ImageMaxSize    string   `json:"imageMaxSize,omitempty"`
 	ImageFit        string   `json:"imageFit,omitempty"`
 	DiscardOriginal bool     `json:"discardOriginal,omitempty"`
@@ -1851,6 +1873,7 @@ type fieldSpec struct {
 	MimeTypes        []string
 	ThumbSizes       []string
 	MaxUploadBytes   int64
+	MaxImagePixels   int64
 	ImageMaxSize     string
 	ImageFit         string
 	DiscardOriginal  bool
@@ -1891,6 +1914,7 @@ func (fs *fieldSpec) toPublic() FieldSpec {
 		MimeTypes:       append([]string(nil), fs.MimeTypes...),
 		ThumbSizes:      append([]string(nil), fs.ThumbSizes...),
 		MaxUploadBytes:  fs.MaxUploadBytes,
+		MaxImagePixels:  fs.MaxImagePixels,
 		ImageMaxSize:    fs.ImageMaxSize,
 		ImageFit:        fs.ImageFit,
 		DiscardOriginal: fs.DiscardOriginal,

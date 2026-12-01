@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +84,54 @@ func TestStoreFileForFieldMaxUploadBytes(t *testing.T) {
 
 	if _, err := db.StoreFileForField("users", "u1", "avatar", "avatar.png", makeSolidPNG(t, 40, 40), "image/png"); err == nil {
 		t.Fatal("expected max upload bytes validation error")
+	}
+}
+
+func TestStoreFileForFieldDefaultImageUploadLimit(t *testing.T) {
+	tmp := t.TempDir()
+	app := New(Config{DataDir: tmp})
+	Define(app, "users", func(s *SchemaBuilder) {
+		s.String("id").Primary()
+		s.FileSingle("avatar", "image/png")
+	})
+	db, err := app.Open()
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Table("users").Insert(map[string]any{"id": "u1"}); err != nil {
+		t.Fatalf("insert row: %v", err)
+	}
+
+	oversized := make([]byte, (16<<20)+1)
+	if _, err := db.StoreFileForField("users", "u1", "avatar", "avatar.png", oversized, "image/png"); err == nil {
+		t.Fatal("image above default compressed-byte limit accepted")
+	} else if !strings.Contains(err.Error(), "16777216 bytes") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestStoreFileForFieldConfigurableImagePixelLimit(t *testing.T) {
+	tmp := t.TempDir()
+	app := New(Config{DataDir: tmp})
+	Define(app, "users", func(s *SchemaBuilder) {
+		s.String("id").Primary()
+		s.FileSingle("avatar", "image/png").MaxImagePixels(64).Thumbs("4x4")
+	})
+	db, err := app.Open()
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Table("users").Insert(map[string]any{"id": "u1"}); err != nil {
+		t.Fatalf("insert row: %v", err)
+	}
+
+	if _, err := db.StoreFileForField("users", "u1", "avatar", "large.png", makeSolidPNG(t, 9, 8), "image/png"); err == nil {
+		t.Fatal("image above configured pixel limit accepted")
+	}
+	if _, err := db.StoreFileForField("users", "u1", "avatar", "small.png", makeSolidPNG(t, 8, 8), "image/png"); err != nil {
+		t.Fatalf("image at configured pixel limit rejected: %v", err)
 	}
 }
 

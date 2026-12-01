@@ -847,7 +847,7 @@ func (d *Database) fileHandler(enforceReadPolicy bool) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if err := images.GenerateThumb(srcPath, thumbPath, size); err != nil {
+		if err := images.GenerateThumbWithLimit(srcPath, thumbPath, size, field.MaxImagePixels); err != nil {
 			http.Error(w, "thumbnail generation failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -2449,6 +2449,7 @@ func (a *App) buildTableDefs() map[string]*schema.TableDef {
 				MimeTypes:        append([]string(nil), fs.MimeTypes...),
 				ThumbSizes:       append([]string(nil), fs.ThumbSizes...),
 				MaxUploadBytes:   fs.MaxUploadBytes,
+				MaxImagePixels:   fs.MaxImagePixels,
 				ImageMaxSize:     fs.ImageMaxSize,
 				ImageFit:         fs.ImageFit,
 				DiscardOriginal:  fs.DiscardOriginal,
@@ -2918,6 +2919,9 @@ func marshalOrderedSchema(cs *schema.CompiledSchema) (jsonx.RawMessage, error) {
 		}
 		if f.MaxUploadBytes > 0 {
 			entry["maxUploadBytes"] = f.MaxUploadBytes
+		}
+		if f.MaxImagePixels > 0 {
+			entry["maxImagePixels"] = f.MaxImagePixels
 		}
 		if f.ImageMaxSize != "" {
 			entry["imageMaxSize"] = f.ImageMaxSize

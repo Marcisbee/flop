@@ -81,6 +81,7 @@ type CompiledField struct {
 	Cached           bool     // engine-managed computed field
 	ThumbSizes       []string // allowed thumbnail sizes, e.g. "160x160", "1200x0"
 	MaxUploadBytes   int64
+	MaxImagePixels   int64
 	ImageMaxSize     string
 	ImageFit         string
 	DiscardOriginal  bool

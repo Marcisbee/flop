@@ -12,6 +12,37 @@ import (
 	"github.com/marcisbee/flop/internal/schema"
 )
 
+// DefaultMaxImageUploadBytes applies when an image or image-processing field
+// does not declare a smaller or larger compressed-byte limit.
+const DefaultMaxImageUploadBytes int64 = 16 << 20
+
+// UploadByteLimit returns the configured upload limit, or the safe image
+// default for fields that can cause image decoding.
+func UploadByteLimit(field *schema.CompiledField, mime string) int64 {
+	if field == nil {
+		return 0
+	}
+	if field.MaxUploadBytes > 0 {
+		return field.MaxUploadBytes
+	}
+	if isImageMime(mime) || fieldConfiguredForImages(field) {
+		return DefaultMaxImageUploadBytes
+	}
+	return 0
+}
+
+func fieldConfiguredForImages(field *schema.CompiledField) bool {
+	if field.ImageMaxSize != "" || field.DiscardOriginal || len(field.ThumbSizes) > 0 {
+		return true
+	}
+	for _, allowed := range field.MimeTypes {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(allowed)), "image/") {
+			return true
+		}
+	}
+	return false
+}
+
 func StoreFileWithField(dataDir, tableName, rowID, fieldName, filename string, data []byte, mime string, field *schema.CompiledField) (*schema.FileRef, error) {
 	if field == nil {
 		return nil, fmt.Errorf("field configuration is required")
@@ -22,8 +53,8 @@ func StoreFileWithField(dataDir, tableName, rowID, fieldName, filename string, d
 	if !ValidateMimeType(mime, field.MimeTypes) {
 		return nil, fmt.Errorf("file type %s not allowed", mime)
 	}
-	if field.MaxUploadBytes > 0 && int64(len(data)) > field.MaxUploadBytes {
-		return nil, fmt.Errorf("file exceeds max upload size of %d bytes", field.MaxUploadBytes)
+	if maxBytes := UploadByteLimit(field, mime); maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds max upload size of %d bytes", maxBytes)
 	}
 
 	if !isImageMime(mime) {
@@ -57,7 +88,7 @@ func StoreFileWithField(dataDir, tableName, rowID, fieldName, filename string, d
 	storedData := data
 	storedMime := mime
 	if canonicalSize != nil {
-		storedData, storedMime, err = resizeImageBytesWithMode(data, mime, *canonicalSize, mode)
+		storedData, storedMime, err = resizeImageBytesWithMode(data, mime, *canonicalSize, mode, field.MaxImagePixels)
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +107,7 @@ func StoreFileWithField(dataDir, tableName, rowID, fieldName, filename string, d
 	_ = os.RemoveAll(thumbDir)
 	for _, size := range thumbSizes {
 		thumbPath := images.ThumbPath(dataDir, tableName, rowID, fieldName, filepath.Base(ref.Path), size)
-		if err := images.GenerateThumb(filepath.Join(dataDir, ref.Path), thumbPath, size); err != nil {
+		if err := images.GenerateThumbWithLimit(filepath.Join(dataDir, ref.Path), thumbPath, size, field.MaxImagePixels); err != nil {
 			return nil, err
 		}
 	}
@@ -111,20 +142,21 @@ func largestThumbIndex(sizes []images.ThumbSize) int {
 	return best
 }
 
-func resizeImageBytesWithMode(data []byte, mime string, size images.ThumbSize, mode images.ResizeMode) ([]byte, string, error) {
+func resizeImageBytesWithMode(data []byte, mime string, size images.ThumbSize, mode images.ResizeMode, maxPixels int64) ([]byte, string, error) {
 	// Check the declared dimensions before decoding so a crafted header
 	// cannot force a huge allocation.
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, "", fmt.Errorf("decode image config: %w", err)
 	}
-	if err := images.ValidateDimensions(cfg.Width, cfg.Height); err != nil {
+	if err := images.ValidateDimensionsWithLimit(cfg.Width, cfg.Height, maxPixels); err != nil {
 		return nil, "", err
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, _, release, err := images.DecodeWithLimit(bytes.NewReader(data), cfg.Width, cfg.Height, maxPixels)
 	if err != nil {
 		return nil, "", fmt.Errorf("decode image: %w", err)
 	}
+	defer release()
 	outExt := outputExtForMime(mime)
 	resized, normalizedExt, err := images.ResizeEncodedImage(img, outExt, size, mode)
 	if err != nil {

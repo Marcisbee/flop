@@ -296,7 +296,7 @@ func (h *Handler) handleFileServing(w http.ResponseWriter, r *http.Request, path
 		return
 	}
 
-	if err := images.GenerateThumb(srcPath, thumbPath, size); err != nil {
+	if err := images.GenerateThumbWithLimit(srcPath, thumbPath, size, cf.MaxImagePixels); err != nil {
 		jsonError(w, "thumbnail generation failed: "+err.Error(), 500)
 		return
 	}
@@ -1603,6 +1603,9 @@ func marshalOrderedSchema(cs *schema.CompiledSchema) (jsonx.RawMessage, error) {
 		if f.MaxUploadBytes > 0 {
 			entry["maxUploadBytes"] = f.MaxUploadBytes
 		}
+		if f.MaxImagePixels > 0 {
+			entry["maxImagePixels"] = f.MaxImagePixels
+		}
 		if f.ImageMaxSize != "" {
 			entry["imageMaxSize"] = f.ImageMaxSize
 		}
@@ -1805,6 +1808,10 @@ func (h *Handler) handleFileUpload(w http.ResponseWriter, r *http.Request, table
 		return
 	}
 
+	preParseLimit := storage.UploadByteLimit(field, "")
+	if preParseLimit > 0 && preParseLimit <= (1<<63-1)-(1<<20) {
+		r.Body = http.MaxBytesReader(w, r.Body, preParseLimit+(1<<20))
+	}
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		jsonError(w, "Expected multipart/form-data", 400)
 		return
@@ -1816,16 +1823,25 @@ func (h *Handler) handleFileUpload(w http.ResponseWriter, r *http.Request, table
 	}
 	defer file.Close()
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		jsonError(w, "Failed to read file", 400)
-		return
-	}
-
 	mime := header.Header.Get("Content-Type")
 	if mime == "" {
 		mime = storage.MimeFromExtension(header.Filename)
 	}
+	maxBytes := storage.UploadByteLimit(field, mime)
+	reader := io.Reader(file)
+	if maxBytes > 0 && maxBytes < 1<<63-1 {
+		reader = io.LimitReader(file, maxBytes+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		jsonError(w, "Failed to read file", 400)
+		return
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		jsonError(w, fmt.Sprintf("file exceeds max upload size of %d bytes", maxBytes), 400)
+		return
+	}
+
 	ref, err := storage.StoreFileWithField(h.db.GetDataDir(), tableName, rowID, fieldName, header.Filename, data, mime, field)
 	if err != nil {
 		jsonError(w, err.Error(), 400)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	// Register image format decoders.
 	_ "image/gif"
@@ -24,27 +25,102 @@ type ThumbSize struct {
 }
 
 // Decode limits guard against decompression bombs: a tiny file can declare
-// enormous dimensions and force a multi-GB allocation during Decode. These
-// bounds are generous for real photos (100 MP) while keeping a decode under
-// ~400 MB of RGBA data.
+// enormous dimensions and force a process-scale allocation during Decode.
+// Fields may lower or raise the default pixel limit, but never above the hard
+// ceiling. At the eight-byte worst case used by supported decoders, the
+// default and ceiling reserve about 96 MiB and 128 MiB respectively.
 const (
-	MaxImageDimension = 20000
-	MaxImagePixels    = 100_000_000
+	MaxImageDimension       = 20000
+	DefaultMaxImagePixels   = 12_000_000
+	MaxImagePixels          = 16_000_000
+	decodedBytesPerPixel    = 8
+	decodeMemoryBudgetBytes = 128 << 20
 )
 
 // ValidateDimensions rejects images whose declared dimensions exceed the
-// decode limits.
+// default decode limits.
 func ValidateDimensions(width, height int) error {
+	return ValidateDimensionsWithLimit(width, height, 0)
+}
+
+// ValidateDimensionsWithLimit rejects images whose declared dimensions exceed
+// the field's configured limit. Values <= 0 select DefaultMaxImagePixels.
+func ValidateDimensionsWithLimit(width, height int, configuredMaxPixels int64) error {
+	maxPixels, err := effectiveMaxImagePixels(configuredMaxPixels)
+	if err != nil {
+		return err
+	}
 	if width <= 0 || height <= 0 {
 		return fmt.Errorf("invalid image dimensions %dx%d", width, height)
 	}
 	if width > MaxImageDimension || height > MaxImageDimension {
 		return fmt.Errorf("image dimensions %dx%d exceed the %dpx side limit", width, height, MaxImageDimension)
 	}
-	if int64(width)*int64(height) > MaxImagePixels {
-		return fmt.Errorf("image dimensions %dx%d exceed the %d pixel limit", width, height, MaxImagePixels)
+	if int64(width)*int64(height) > maxPixels {
+		return fmt.Errorf("image dimensions %dx%d exceed the %d pixel limit", width, height, maxPixels)
 	}
 	return nil
+}
+
+func effectiveMaxImagePixels(configured int64) (int64, error) {
+	if configured <= 0 {
+		return DefaultMaxImagePixels, nil
+	}
+	if configured > MaxImagePixels {
+		return 0, fmt.Errorf("configured image pixel limit %d exceeds safe maximum %d", configured, MaxImagePixels)
+	}
+	return configured, nil
+}
+
+type weightedBudget struct {
+	mu       sync.Mutex
+	cond     *sync.Cond
+	capacity int64
+	used     int64
+}
+
+func newWeightedBudget(capacity int64) *weightedBudget {
+	b := &weightedBudget{capacity: capacity}
+	b.cond = sync.NewCond(&b.mu)
+	return b
+}
+
+func (b *weightedBudget) acquire(weight int64) func() {
+	b.mu.Lock()
+	for b.used+weight > b.capacity {
+		b.cond.Wait()
+	}
+	b.used += weight
+	b.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			b.used -= weight
+			b.cond.Broadcast()
+			b.mu.Unlock()
+		})
+	}
+}
+
+var processDecodeBudget = newWeightedBudget(decodeMemoryBudgetBytes)
+
+// DecodeWithLimit admits a full decode only after reserving its estimated RGBA
+// footprint from the process-wide memory budget. The caller must release the
+// reservation after it has finished using the decoded image.
+func DecodeWithLimit(src io.Reader, width, height int, configuredMaxPixels int64) (image.Image, string, func(), error) {
+	if err := ValidateDimensionsWithLimit(width, height, configuredMaxPixels); err != nil {
+		return nil, "", nil, err
+	}
+	weight := int64(width) * int64(height) * decodedBytesPerPixel
+	release := processDecodeBudget.acquire(weight)
+	img, format, err := image.Decode(src)
+	if err != nil {
+		release()
+		return nil, "", nil, err
+	}
+	return img, format, release, nil
 }
 
 type ResizeMode string
@@ -78,7 +154,57 @@ func ThumbPath(dataDir, table, rowID, field, filename string, size ThumbSize) st
 	return filepath.Join(dataDir, "_thumbs", table, rowID, field, name)
 }
 
+type thumbFlight struct {
+	done    chan struct{}
+	err     error
+	waiters int
+}
+
+var (
+	thumbFlightsMu sync.Mutex
+	thumbFlights   = make(map[string]*thumbFlight)
+)
+
 func GenerateThumb(srcPath, destPath string, size ThumbSize) error {
+	return GenerateThumbWithLimit(srcPath, destPath, size, 0)
+}
+
+// GenerateThumbWithLimit coalesces concurrent work for the same destination,
+// so one source decode supplies every waiter for a cache miss.
+func GenerateThumbWithLimit(srcPath, destPath string, size ThumbSize, maxPixels int64) error {
+	key := filepath.Clean(destPath)
+	return coalesceThumbGeneration(key, func() error {
+		return generateThumb(srcPath, destPath, size, maxPixels)
+	})
+}
+
+func coalesceThumbGeneration(key string, generate func() error) error {
+	thumbFlightsMu.Lock()
+	if active := thumbFlights[key]; active != nil {
+		active.waiters++
+		thumbFlightsMu.Unlock()
+		<-active.done
+		return active.err
+	}
+	flight := &thumbFlight{done: make(chan struct{})}
+	thumbFlights[key] = flight
+	thumbFlightsMu.Unlock()
+
+	flight.err = generate()
+	thumbFlightsMu.Lock()
+	delete(thumbFlights, key)
+	close(flight.done)
+	thumbFlightsMu.Unlock()
+	return flight.err
+}
+
+func generateThumb(srcPath, destPath string, size ThumbSize, maxPixels int64) error {
+	if info, err := os.Stat(destPath); err == nil && !info.IsDir() {
+		return nil
+	} else if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("stat thumb: %w", err)
+	}
+
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return fmt.Errorf("open source: %w", err)
@@ -91,29 +217,58 @@ func GenerateThumb(srcPath, destPath string, size ThumbSize) error {
 	if err != nil {
 		return fmt.Errorf("decode image config: %w", err)
 	}
-	if err := ValidateDimensions(cfg.Width, cfg.Height); err != nil {
+	if err := ValidateDimensionsWithLimit(cfg.Width, cfg.Height, maxPixels); err != nil {
 		return err
 	}
 	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind source: %w", err)
 	}
 
-	img, _, err := image.Decode(src)
+	img, _, release, err := DecodeWithLimit(src, cfg.Width, cfg.Height, maxPixels)
 	if err != nil {
 		return fmt.Errorf("decode image: %w", err)
 	}
+	defer release()
 
 	data, _, err := ResizeEncodedImage(img, filepath.Ext(destPath), size, ResizeContain)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
-		return fmt.Errorf("mkdir: %w", err)
-	}
-	if err := os.WriteFile(destPath, data, 0644); err != nil {
+	if err := writeFileAtomic(destPath, data); err != nil {
 		return fmt.Errorf("write thumb: %w", err)
 	}
 	return nil
+}
+
+func writeFileAtomic(destPath string, data []byte) error {
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("mkdir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".thumb-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if err := tmp.Chmod(0644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	n, err := tmp.Write(data)
+	if err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if n != len(data) {
+		_ = tmp.Close()
+		return io.ErrShortWrite
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, destPath)
 }
 
 func ReadDimensions(path string) (int, int, error) {
