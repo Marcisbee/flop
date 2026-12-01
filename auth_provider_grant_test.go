@@ -635,7 +635,7 @@ func TestReproductionProviderGrantReauthorizationAfterRevocation(t *testing.T) {
 			defer db.Close()
 			handler := app.APIHandler(db)
 
-			bearer, principalID := registerProviderTestUser(t, handler, test.name+"@example.com")
+			bearer, principalID := registerProviderTestUser(t, handler, "user@example.com")
 			stateA := startAppFlow(t, handler, "app-a", "link", bearer, "", "identity")
 			completionA := callbackProviderFlow(t, handler, "shared", stateA, "old")
 			linkedA := completeProviderFlow(t, handler, completionA, bearer, true)
@@ -718,7 +718,7 @@ func TestReproductionProviderGrantReauthorizationAfterRevocation(t *testing.T) {
 				t.Fatalf("unconfirmed reauthorization changed old lifecycle: before=%#v after=%#v", oldLifecycle, unchanged)
 			}
 
-			login := providerRequest(t, handler, http.MethodPost, "/api/auth/password", `{"email":`+fmt.Sprintf("%q", test.name+"@example.com")+`,"password":"password123"}`, "")
+			login := providerRequest(t, handler, http.MethodPost, "/api/auth/password", `{"email":`+fmt.Sprintf("%q", "user@example.com")+`,"password":"password123"}`, "")
 			changedBearer := toString(decodeProviderResponse(t, login)["token"])
 			changedSession := completeProviderFlow(t, handler, reauthCompletion, changedBearer, true)
 			if changedSession.Code != http.StatusUnauthorized || decodeProviderResponse(t, changedSession)["code"] != "link_session_changed" {
@@ -787,7 +787,7 @@ func TestReproductionProviderGrantReauthorizationAfterRevocation(t *testing.T) {
 			if replayed.Code != http.StatusGone || decodeProviderResponse(t, replayed)["code"] != "completion_consumed" {
 				t.Fatalf("completion replay status=%d body=%s", replayed.Code, replayed.Body.String())
 			}
-			otherBearer, _ := registerProviderTestUser(t, handler, "other-"+test.name+"@example.com")
+			otherBearer, _ := registerProviderTestUser(t, handler, "other-"+"user@example.com")
 			collisionState := startAppFlow(t, handler, "app-a", "link", otherBearer, "", "identity")
 			collisionCompletion := callbackProviderFlow(t, handler, "shared", collisionState, "old")
 			collision := completeProviderFlow(t, handler, collisionCompletion, otherBearer, true)
