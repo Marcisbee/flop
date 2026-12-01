@@ -1373,14 +1373,14 @@ func defaultAdminHandler(provider AdminProvider, cfg *AdminConfig) http.Handler 
 }
 
 func isAuthorizedRequest(r *http.Request, authProvider AdminAuthProvider) bool {
-	token := extractBearerToken(r.Header.Get("Authorization"), r.URL.Query().Get("_token"))
+	token := extractAdminBearerToken(r.Header.Get("Authorization"))
 	if token == "" {
 		return false
 	}
 	return authProvider.AdminIsAuthorized(token)
 }
 
-func extractBearerToken(headerValue, queryToken string) string {
+func extractAdminBearerToken(headerValue string) string {
 	h := strings.TrimSpace(headerValue)
 	if h != "" {
 		if strings.HasPrefix(strings.ToLower(h), "bearer ") {
@@ -1388,7 +1388,7 @@ func extractBearerToken(headerValue, queryToken string) string {
 		}
 		return h
 	}
-	return strings.TrimSpace(queryToken)
+	return ""
 }
 
 // parseRowPath matches /_/api/tables/{table}/rows/{pk}

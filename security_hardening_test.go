@@ -548,6 +548,35 @@ func TestAdminSSERedactsBcryptFields(t *testing.T) {
 	}
 }
 
+func TestAdminSSEKeepsBearerTokenOutOfURL(t *testing.T) {
+	page := internalserver.AdminPageHTML
+	if strings.Contains(page, "events?_token") || strings.Contains(page, "new EventSource") {
+		t.Fatal("admin SSE must not place its bearer token in the request URL")
+	}
+	if !strings.Contains(page, "fetch('/_/api/events'") || !strings.Contains(page, "'Authorization': 'Bearer ' + TOKEN") {
+		t.Fatal("admin SSE must authenticate its fetch with the Authorization header")
+	}
+}
+
+func TestAdminAuthorizationRejectsQueryToken(t *testing.T) {
+	app, db := securityTestApp(t)
+	mux := http.NewServeMux()
+	mounts := MountDefaultHandlers(mux, app, db)
+	adminToken := setupAndLoginSuperadmin(t, mux, mounts.Admin.SetupToken)
+	provider := &EngineAdminProvider{DB: db}
+
+	queryRequest := httptest.NewRequest(http.MethodGet, "/_/api/events?_token="+adminToken, nil)
+	if isAuthorizedRequest(queryRequest, provider) {
+		t.Fatal("admin query token unexpectedly authorized")
+	}
+
+	headerRequest := httptest.NewRequest(http.MethodGet, "/_/api/events", nil)
+	headerRequest.Header.Set("Authorization", "Bearer "+adminToken)
+	if !isAuthorizedRequest(headerRequest, provider) {
+		t.Fatal("admin Authorization bearer token unexpectedly rejected")
+	}
+}
+
 // Uploaded HTML/SVG must not be served inline from the application origin.
 func TestMediaServingForcesAttachmentForActiveContent(t *testing.T) {
 	app := New(Config{DataDir: t.TempDir()})
