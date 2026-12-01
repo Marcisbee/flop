@@ -1137,6 +1137,19 @@ func (as *AuthService) ValidateUserSession(principalID, sessionID string) error 
 	return err
 }
 
+// ValidateUserPrincipal checks that a user still exists and satisfies the same
+// current account-state rules enforced when authenticating managed sessions.
+func (as *AuthService) ValidateUserPrincipal(principalID string) error {
+	if as == nil || as.authTable == nil || strings.TrimSpace(principalID) == "" {
+		return fmt.Errorf("user not found")
+	}
+	user, err := as.authTable.Get(principalID)
+	if err != nil || user == nil {
+		return fmt.Errorf("user not found")
+	}
+	return validatePrincipalRow(user, principalTypeUser)
+}
+
 // HasUsablePassword reports whether the user currently has a hash handled by
 // one of the installed password verifiers.
 func (as *AuthService) HasUsablePassword(principalID string) bool {

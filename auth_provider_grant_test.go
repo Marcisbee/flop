@@ -881,6 +881,104 @@ func TestProviderGrantRefreshIsSerialized(t *testing.T) {
 	}
 }
 
+func TestProviderBackendGrantsRequireAvailablePrincipal(t *testing.T) {
+	provider := &fakeGrantProvider{issuer: "https://issuer.example", tokens: map[string]AuthProviderTokenSet{
+		"active": {AccessToken: "active-token", RefreshToken: "refresh", TokenType: "Bearer", ExpiresAt: time.Now().Add(time.Hour), Scopes: []string{"identity"}},
+	}}
+	db, handler := openGrantTestDatabase(t, t.TempDir(), provider, "client")
+	defer db.Close()
+	_, principalID, grantID, _ := linkGrantForTest(t, db, handler, "active", "principal-state@example.com", "identity")
+
+	assertAvailable := func(label string) {
+		t.Helper()
+		identity, identityErr := db.ProviderIdentity(context.Background(), "app", "backend", grantID)
+		if identityErr != nil || identity == nil || identity.Subject != "shared-subject" {
+			t.Fatalf("%s identity=%+v err=%v", label, identity, identityErr)
+		}
+		lease, leaseErr := db.ProviderToken(context.Background(), "app", "backend", grantID, "identity")
+		if leaseErr != nil || lease == nil || lease.AccessToken != "active-token" {
+			t.Fatalf("%s lease=%+v err=%v", label, lease, leaseErr)
+		}
+	}
+	assertUnavailable := func(label string) {
+		t.Helper()
+		identity, identityErr := db.ProviderIdentity(context.Background(), "app", "backend", grantID)
+		var identityProviderErr *AuthProviderError
+		if identity != nil || !errors.As(identityErr, &identityProviderErr) || identityProviderErr.Code != "grant_not_found" {
+			t.Fatalf("%s identity=%+v err=%v", label, identity, identityErr)
+		}
+		lease, leaseErr := db.ProviderToken(context.Background(), "app", "backend", grantID, "identity")
+		var leaseProviderErr *AuthProviderError
+		if lease != nil || !errors.As(leaseErr, &leaseProviderErr) || leaseProviderErr.Code != "grant_not_found" {
+			t.Fatalf("%s lease=%+v err=%v", label, lease, leaseErr)
+		}
+	}
+
+	assertAvailable("active principal")
+	if _, err := db.Table("users").Update(principalID, map[string]any{"disabled": true}); err != nil {
+		t.Fatal(err)
+	}
+	assertUnavailable("disabled principal")
+	if _, err := db.Table("users").Update(principalID, map[string]any{"disabled": false}); err != nil {
+		t.Fatal(err)
+	}
+	assertAvailable("re-enabled principal")
+	if deleted, err := db.Table("users").Delete(principalID); err != nil || !deleted {
+		t.Fatalf("delete principal=%v err=%v", deleted, err)
+	}
+	assertUnavailable("deleted principal")
+}
+
+func TestProviderRefreshRechecksPrincipalBeforePersistence(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	provider := &fakeGrantProvider{
+		issuer:         "https://issuer.example",
+		refreshStarted: started,
+		refreshRelease: release,
+		tokens: map[string]AuthProviderTokenSet{
+			"expired": {AccessToken: "expired", RefreshToken: "refresh", TokenType: "Bearer", ExpiresAt: time.Now().Add(time.Second), Scopes: []string{"identity"}},
+		},
+	}
+	db, handler := openGrantTestDatabase(t, t.TempDir(), provider, "client")
+	defer db.Close()
+	_, principalID, grantID, _ := linkGrantForTest(t, db, handler, "expired", "refresh-principal-state@example.com", "identity")
+	before, err := db.Table(systemAuthProviderGrantTableName).Get(grantID)
+	if err != nil || before == nil {
+		t.Fatalf("grant before refresh=%#v err=%v", before, err)
+	}
+
+	type leaseResult struct {
+		lease *ProviderTokenLease
+		err   error
+	}
+	done := make(chan leaseResult, 1)
+	go func() {
+		lease, err := db.ProviderToken(context.Background(), "app", "backend", grantID, "identity")
+		done <- leaseResult{lease: lease, err: err}
+	}()
+	<-started
+	_, updateErr := db.Table("users").Update(principalID, map[string]any{"disabled": true})
+	close(release)
+	result := <-done
+	if updateErr != nil {
+		t.Fatal(updateErr)
+	}
+	var providerErr *AuthProviderError
+	if result.lease != nil || !errors.As(result.err, &providerErr) || providerErr.Code != "reconnect_required" {
+		t.Fatalf("lease after principal disable=%+v err=%v", result.lease, result.err)
+	}
+	after, err := db.Table(systemAuthProviderGrantTableName).Get(grantID)
+	if err != nil || after == nil {
+		t.Fatalf("grant after refresh=%#v err=%v", after, err)
+	}
+	if toString(after["token_ciphertext"]) != toString(before["token_ciphertext"]) ||
+		toString(after["token_key_version"]) != toString(before["token_key_version"]) ||
+		providerUnix(after["refreshed_at"]) != providerUnix(before["refreshed_at"]) {
+		t.Fatal("principal-disabled refresh persisted provider token material")
+	}
+}
+
 func TestProviderExchangeRejectsAllowedButUnrequestedScope(t *testing.T) {
 	provider := &fakeGrantProvider{issuer: "https://issuer.example", tokens: map[string]AuthProviderTokenSet{
 		"escalated": {AccessToken: "access", RefreshToken: "refresh", TokenType: "Bearer", ExpiresAt: time.Now().Add(time.Hour), Scopes: []string{"identity", "read"}},
