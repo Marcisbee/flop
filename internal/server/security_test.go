@@ -45,9 +45,9 @@ func TestRateLimiterFixedWindow(t *testing.T) {
 	}
 }
 
-// With TLS "auto" and credentials configured, a server without STARTTLS must
-// not receive plaintext credentials.
-func TestSMTPAutoTLSRefusesPlaintextCredentials(t *testing.T) {
+// With TLS "auto", a server without STARTTLS must not receive plaintext
+// credentials or token-bearing message bodies.
+func TestSMTPAutoTLSRequiresSTARTTLS(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -89,27 +89,37 @@ func TestSMTPAutoTLSRefusesPlaintextCredentials(t *testing.T) {
 	}()
 
 	port := listener.Addr().(*net.TCPAddr).Port
-	_, _, err = newSMTPClient(SMTPConfig{
-		Host:       "127.0.0.1",
-		Port:       port,
-		TLS:        "auto",
-		Username:   "user",
-		Password:   "secret",
-		AuthMethod: "plain",
-	})
-	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
-		t.Fatalf("expected STARTTLS refusal, got %v", err)
+	for _, cfg := range []SMTPConfig{
+		{
+			Host:       "127.0.0.1",
+			Port:       port,
+			TLS:        "auto",
+			Username:   "user",
+			Password:   "secret",
+			AuthMethod: "plain",
+		},
+		{
+			Host:       "127.0.0.1",
+			Port:       port,
+			TLS:        "auto",
+			AuthMethod: "none",
+		},
+	} {
+		_, _, err = newSMTPClient(cfg)
+		if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+			t.Fatalf("expected STARTTLS refusal, got %v", err)
+		}
 	}
 
-	// Without credentials, plaintext relaying stays allowed.
+	// Plaintext relaying requires an explicit opt-in.
 	client, conn, err := newSMTPClient(SMTPConfig{
 		Host:       "127.0.0.1",
 		Port:       port,
-		TLS:        "auto",
+		TLS:        "none",
 		AuthMethod: "none",
 	})
 	if err != nil {
-		t.Fatalf("credential-free relay must still work: %v", err)
+		t.Fatalf("explicit plaintext relay must still work: %v", err)
 	}
 	_ = client.Close()
 	_ = conn.Close()
