@@ -59,11 +59,16 @@ func DeserializeMeta(data []byte) (*schema.StoredMeta, error) {
 		return nil, fmt.Errorf("unsupported meta version: %d", version)
 	}
 	payloadLen := binary.LittleEndian.Uint32(data[6:10])
-	if int(10+payloadLen+4) > len(data) {
+	payloadEnd := uint64(10) + uint64(payloadLen)
+	encodedSize := payloadEnd + 4
+	if encodedSize > uint64(len(data)) {
 		return nil, fmt.Errorf("meta file truncated")
 	}
-	payload := data[10 : 10+payloadLen]
-	storedChecksum := binary.LittleEndian.Uint32(data[10+payloadLen:])
+	if encodedSize < uint64(len(data)) {
+		return nil, fmt.Errorf("meta file contains trailing data")
+	}
+	payload := data[10:payloadEnd]
+	storedChecksum := binary.LittleEndian.Uint32(data[payloadEnd:])
 	computedChecksum := util.CRC32(payload)
 	if storedChecksum != computedChecksum {
 		return nil, fmt.Errorf("meta file corrupted: CRC32 mismatch")
