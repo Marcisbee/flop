@@ -1495,6 +1495,9 @@ func (ti *TableInstance) DeleteArchive(archiveID string) error {
 	if ti.isNil() {
 		return fmt.Errorf("table is nil")
 	}
+	if ti.enforcePolicy {
+		return ErrAccessDenied
+	}
 	record, err := ti.ti.DeleteArchived(archiveID, nil)
 	if err != nil {
 		return err
@@ -1509,6 +1512,9 @@ func (ti *TableInstance) RestoreArchive(archiveID string) error {
 	ti.markWrite()
 	if ti.isNil() {
 		return fmt.Errorf("table is nil")
+	}
+	if ti.enforcePolicy {
+		return ErrAccessDenied
 	}
 	tx := newArchiveTxn(ti.db)
 	if err := ti.restoreCascade(tx, archiveID, ""); err != nil {
@@ -1527,6 +1533,9 @@ func (ti *TableInstance) ReplaceAll(rows []map[string]any) error {
 	ti.markWrite()
 	if ti.isNil() {
 		return fmt.Errorf("table is nil")
+	}
+	if ti.enforcePolicy {
+		return ErrAccessDenied
 	}
 	def := ti.ti.GetDef()
 	if len(def.CompiledSchema.Fields) == 0 {
@@ -1676,6 +1685,9 @@ func (ti *TableInstance) RebuildSecondaryIndexes() error {
 	ti.markRead()
 	if ti.isNil() {
 		return fmt.Errorf("table is nil")
+	}
+	if ti.enforcePolicy {
+		return ErrAccessDenied
 	}
 	return ti.ti.ForceRebuildSecondaryIndexes()
 }
