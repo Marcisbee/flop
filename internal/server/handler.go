@@ -1040,7 +1040,7 @@ func (h *Handler) handleAdmin(w http.ResponseWriter, r *http.Request, path strin
 	}
 
 	// Admin API routes - require superadmin
-	token := ExtractBearerToken(r.Header.Get("Authorization"), r.URL.Query().Get("_token"))
+	token := ExtractBearerToken(r.Header.Get("Authorization"), "")
 	if token == "" {
 		jsonError(w, "Authentication required", 401)
 		return

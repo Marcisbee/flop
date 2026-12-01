@@ -1373,7 +1373,7 @@ func defaultAdminHandler(provider AdminProvider, cfg *AdminConfig) http.Handler 
 }
 
 func isAuthorizedRequest(r *http.Request, authProvider AdminAuthProvider) bool {
-	token := extractBearerToken(r.Header.Get("Authorization"), r.URL.Query().Get("_token"))
+	token := extractBearerToken(r.Header.Get("Authorization"), "")
 	if token == "" {
 		return false
 	}
