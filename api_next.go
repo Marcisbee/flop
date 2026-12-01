@@ -327,14 +327,19 @@ func (t *tableAccessTracker) tablesFromMask(mask []uint64) []string {
 type DBAccessor struct {
 	transaction *archiveTxn
 
-	db            *Database
-	tracker       *tableAccessTracker
-	auth          *AuthContext
-	enforcePolicy bool
+	db                *Database
+	tracker           *tableAccessTracker
+	auth              *AuthContext
+	enforcePolicy     bool
+	allowSystemTables bool
 }
 
 func (a *DBAccessor) Table(name string) *TableInstance {
 	if a == nil || a.db == nil {
+		return nil
+	}
+	spec, applicationTable := a.db.tableSpecs[name]
+	if a.enforcePolicy && !applicationTable && !a.allowSystemTables {
 		return nil
 	}
 	ti := a.db.db.GetTable(name)
@@ -353,7 +358,7 @@ func (a *DBAccessor) Table(name string) *TableInstance {
 		tableID:       tableID,
 		tracker:       a.tracker,
 		auth:          a.auth,
-		spec:          a.db.tableSpecs[name],
+		spec:          spec,
 		policy:        a.db.tablePolicy[name],
 		enforcePolicy: a.enforcePolicy,
 	}
@@ -473,6 +478,9 @@ func (h *APIHandler) handleSSE(w http.ResponseWriter, r *http.Request) {
 		tables = filtered
 	}
 	accessor := h.db.trackedAccessor(nil, auth)
+	// The public callback accessors never receive this capability. Grant it only
+	// to the session-validated superadmin change stream selected above.
+	accessor.allowSystemTables = isSuperadmin
 	seenTables := make(map[string]bool, len(tables))
 	validTables := make([]string, 0, len(tables))
 	for _, tableName := range tables {
