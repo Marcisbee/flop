@@ -3,6 +3,7 @@ package flop
 import (
 	"archive/zip"
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,72 @@ func TestLocalBackupCreateAndRestore(t *testing.T) {
 	}
 	if string(data) != "hello backup" {
 		t.Fatalf("expected restored file contents %q, got %q", "hello backup", string(data))
+	}
+}
+
+func TestBackupRestoreMalformedMetaRollsBack(t *testing.T) {
+	app := New(Config{DataDir: t.TempDir(), SyncMode: "normal"})
+
+	Define(app, "items", func(s *SchemaBuilder) {
+		s.String("id").Primary().Required()
+		s.String("title").Required()
+	})
+
+	db, err := app.Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Table("items").Insert(map[string]any{
+		"id":    "item1",
+		"title": "snapshot",
+	}); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	zipPath, err := db.backupManager.writeSnapshotZip()
+	if err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+	defer os.Remove(zipPath)
+
+	if _, err := db.Table("items").Update("item1", map[string]any{"title": "current"}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	restoreTmp := t.TempDir()
+	extractDir := filepath.Join(restoreTmp, "extracted")
+	if err := os.MkdirAll(extractDir, 0o755); err != nil {
+		t.Fatalf("mkdir extract dir: %v", err)
+	}
+	if err := extractBackupZip(zipPath, extractDir); err != nil {
+		t.Fatalf("extract snapshot: %v", err)
+	}
+
+	metaPath := filepath.Join(extractDir, "_meta.flop")
+	metaData, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatalf("read snapshot meta: %v", err)
+	}
+	if len(metaData) < 10 {
+		t.Fatalf("snapshot meta too short: %d", len(metaData))
+	}
+	binary.LittleEndian.PutUint32(metaData[6:10], ^uint32(0))
+	if err := os.WriteFile(metaPath, metaData, 0o600); err != nil {
+		t.Fatalf("write malformed snapshot meta: %v", err)
+	}
+
+	if err := db.backupManager.restoreExtractedDir(extractDir, restoreTmp); err == nil {
+		t.Fatal("expected malformed snapshot restore to fail")
+	}
+
+	row, err := db.Table("items").Get("item1")
+	if err != nil {
+		t.Fatalf("get current row after rollback: %v", err)
+	}
+	if got := row["title"]; got != "current" {
+		t.Fatalf("expected rollback to preserve current title %q, got %#v", "current", got)
 	}
 }
 
