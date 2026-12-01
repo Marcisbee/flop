@@ -784,17 +784,17 @@ func (d *Database) GetDataDir() string {
 //
 // Files are publicly addressable by design, including files referenced by
 // rows with read policies. Use PolicyFileHandler when file requests should
-// enforce the referencing row's read policy.
+// enforce the referencing row and field read policies.
 func (d *Database) FileHandler() http.Handler {
 	return d.fileHandler(false)
 }
 
 // PolicyFileHandler returns an http.Handler that serves files only when the
-// requester may read the referencing row. It accepts the same bearer-header
-// and _token query authentication as the app API.
+// requester may read the referencing row and file field. It accepts the same
+// bearer-header and _token query authentication as the app API.
 //
-// This handler adds a row-policy check to every file request. Apps whose files
-// are intentionally public should keep using FileHandler.
+// This handler adds row- and field-policy checks to every file request. Apps
+// whose files are intentionally public should keep using FileHandler.
 func (d *Database) PolicyFileHandler() http.Handler {
 	return d.fileHandler(true)
 }
@@ -802,7 +802,7 @@ func (d *Database) PolicyFileHandler() http.Handler {
 func (d *Database) fileHandler(enforceReadPolicy bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimPrefix(r.URL.Path, "/api/files/")
-		if rel == "" || (enforceReadPolicy && !d.fileRequestMayReadReferencedRow(r, rel)) ||
+		if rel == "" || (enforceReadPolicy && !d.fileRequestMayReadReferencedField(r, rel)) ||
 			(!enforceReadPolicy && !d.filePathIsCurrentlyReferenced(rel)) {
 			http.NotFound(w, r)
 			return
@@ -975,10 +975,10 @@ func (d *Database) authFromHTTPRequest(r *http.Request) *AuthContext {
 	}
 }
 
-// fileRequestMayReadReferencedRow reports whether the requested path is still
-// referenced and the requester may read its row. It performs both checks from
-// one row lookup so policy enforcement adds no duplicate database read.
-func (d *Database) fileRequestMayReadReferencedRow(r *http.Request, rel string) bool {
+// fileRequestMayReadReferencedField reports whether the requested path is still
+// referenced and the requester may read its row and file field. It performs
+// these checks from one row lookup so policy enforcement adds no duplicate read.
+func (d *Database) fileRequestMayReadReferencedField(r *http.Request, rel string) bool {
 	if d == nil || d.db == nil {
 		return false
 	}
@@ -992,7 +992,8 @@ func (d *Database) fileRequestMayReadReferencedRow(r *http.Request, rel string) 
 		return false
 	}
 	field := ti.ti.GetDef().CompiledSchema.FieldMap[fieldName]
-	if field == nil {
+	fieldSpec := ti.fieldByJSONName(fieldName)
+	if field == nil || fieldSpec == nil {
 		return false
 	}
 	row, err := ti.ti.Get(rowID)
@@ -1007,7 +1008,7 @@ func (d *Database) fileRequestMayReadReferencedRow(r *http.Request, rel string) 
 			break
 		}
 	}
-	return referenced && ti.allowRead(row)
+	return referenced && ti.allowRead(row) && ti.allowFieldRead(row, fieldSpec)
 }
 
 // RequestAnalytics returns the process-local analytics collector for this DB.
@@ -1927,6 +1928,17 @@ func (ti *TableInstance) allowRead(row map[string]any) bool {
 	return ti.spec.Access.Read(&TableReadCtx{Auth: ti.auth, Row: row})
 }
 
+// allowFieldRead applies the field policy after the caller authorizes the row.
+func (ti *TableInstance) allowFieldRead(row map[string]any, field *fieldSpec) bool {
+	if ti == nil || field == nil {
+		return false
+	}
+	if !ti.enforcePolicy || field.Access.Read == nil {
+		return true
+	}
+	return field.Access.Read(&TableReadCtx{Auth: ti.auth, Row: row})
+}
+
 func (ti *TableInstance) hasWorkflowFiltering() bool {
 	if ti == nil || ti.db == nil || ti.db.workflow == nil || strings.HasPrefix(ti.name, "_") {
 		return false
@@ -1973,12 +1985,8 @@ func (ti *TableInstance) filterReadableRow(row map[string]any) (map[string]any, 
 		return row, true
 	}
 	out := cloneRow(row)
-	readCtx := &TableReadCtx{Auth: ti.auth, Row: row}
 	for _, fs := range ti.spec.Fields {
-		if fs.Access.Read == nil {
-			continue
-		}
-		if !fs.Access.Read(readCtx) {
+		if !ti.allowFieldRead(row, fs) {
 			delete(out, fs.JSONName)
 		}
 	}
