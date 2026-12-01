@@ -392,17 +392,12 @@ func newSMTPClient(cfg SMTPConfig) (*smtp.Client, net.Conn, error) {
 				_ = conn.Close()
 				return nil, nil, err
 			}
-		} else if cfg.TLS == "starttls" {
+		} else {
+			// Both "starttls" and "auto" require transport encryption. An
+			// explicit TLS "none" remains available for trusted local relays.
 			_ = client.Close()
 			_ = conn.Close()
-			return nil, nil, fmt.Errorf("smtp server does not support STARTTLS")
-		} else if cfg.Username != "" && cfg.AuthMethod != "none" {
-			// TLS "auto" without STARTTLS support would silently send
-			// credentials over plaintext. Refuse instead; an explicit
-			// TLS "none" remains available for credential-free local relays.
-			_ = client.Close()
-			_ = conn.Close()
-			return nil, nil, fmt.Errorf("smtp server does not support STARTTLS; refusing to send credentials over plaintext (set TLS to \"none\" only for relays that need no authentication)")
+			return nil, nil, fmt.Errorf("smtp server does not support STARTTLS (set TLS to \"none\" only for trusted local relays)")
 		}
 	}
 	return client, conn, nil
