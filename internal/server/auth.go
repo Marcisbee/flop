@@ -844,8 +844,23 @@ func (as *AuthService) ConfirmPasswordReset(token, newPassword string) error {
 	return as.revokeSessionsForPrincipal(payload.Sub, "password_reset")
 }
 
+// RevokeUserSessions revokes every active session belonging to a user.
+// Callers must have already authenticated and authorized the account change.
+func (as *AuthService) RevokeUserSessions(principalID, reason string) error {
+	if strings.TrimSpace(principalID) == "" {
+		return fmt.Errorf("principal id required")
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "security"
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.revokeSessionsForPrincipal(principalID, reason)
+}
+
 // revokeSessionsForPrincipal revokes every active session belonging to a
 // user principal, e.g. after a password reset. Storage failures are reported.
+// The caller must hold as.mu.
 func (as *AuthService) revokeSessionsForPrincipal(principalID, reason string) error {
 	if as.sessionTable == nil || principalID == "" {
 		return nil
