@@ -35,3 +35,13 @@ func (d *Database) RevokeSession(accountID, sessionID string) error {
 	}
 	return d.authService.RevokeSession(accountID, sessionID)
 }
+
+// RevokeUserSessions revokes every active access and refresh session belonging
+// to an account. This is a trusted backend API for authenticated security
+// changes such as a password change; reason is recorded with each revocation.
+func (d *Database) RevokeUserSessions(accountID, reason string) error {
+	if d == nil || d.authService == nil {
+		return fmt.Errorf("auth not configured")
+	}
+	return d.authService.RevokeUserSessions(accountID, reason)
+}

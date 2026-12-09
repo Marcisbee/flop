@@ -162,7 +162,7 @@ superadmin sessions are outside this API.
 
 ## Security upgrade notes
 
-Build with Go 1.27.3 or a newer patched release. Applications embedding Flop
+Build with Go 1.27.4 or a newer patched release. Applications embedding Flop
 must update their dependency and rebuild to receive engine and runtime fixes.
 
 New password hashes use PBKDF2-HMAC-SHA256 with 600,000 iterations, following
@@ -322,7 +322,7 @@ conflict retries and correctness checks after reopening.
 
 Flop uses Go 1.27's `encoding/json/v2` for library, storage, API, generator,
 and command JSON processing. The `sonicjson` build tag no longer selects another
-codec. Applications embedding Flop must build with Go 1.27.3 or a newer patched release.
+codec. Applications embedding Flop must build with Go 1.27.4 or a newer patched release.
 
 This is a behavioral breaking change for consumers even though public Go method
 signatures are unchanged. JSON member matching is case-sensitive; duplicate

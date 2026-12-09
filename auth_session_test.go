@@ -127,6 +127,47 @@ func TestEmbeddedSessionLifecycle(t *testing.T) {
 	}
 }
 
+func TestEmbeddedRevokeUserSessions(t *testing.T) {
+	_, db := sessionApp(t)
+	first, firstRefresh, err := db.CreateSession("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secondRefresh, err := db.CreateSession("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherRefresh, err := db.CreateSession("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RevokeUserSessions("alice", "password_change"); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{first, second} {
+		if _, err := db.ValidateAccessToken(token); err == nil {
+			t.Fatal("revoked access token remained valid")
+		}
+	}
+	for _, refresh := range []string{firstRefresh, secondRefresh} {
+		if _, _, err := db.RefreshSession(refresh); err == nil {
+			t.Fatal("revoked refresh token remained valid")
+		}
+	}
+	if _, err := db.ValidateAccessToken(other); err != nil {
+		t.Fatal("another account's access token was revoked:", err)
+	}
+	if _, _, err := db.RefreshSession(otherRefresh); err != nil {
+		t.Fatal("another account's refresh token was revoked:", err)
+	}
+	if err := db.RevokeUserSessions("alice", "password_change"); err != nil {
+		t.Fatal("repeated revocation failed:", err)
+	}
+	if err := db.RevokeUserSessions("", "password_change"); err == nil {
+		t.Fatal("empty account was accepted")
+	}
+}
+
 func TestEmbeddedSessionAccountValidation(t *testing.T) {
 	_, db := sessionApp(t)
 	_, refresh, err := db.CreateSession("alice")
@@ -165,6 +206,9 @@ func TestEmbeddedSessionAccountValidation(t *testing.T) {
 		}
 		if err := unavailable.RevokeSession("alice", "session"); err == nil {
 			t.Fatal("unconfigured revocation accepted")
+		}
+		if err := unavailable.RevokeUserSessions("alice", "password_change"); err == nil {
+			t.Fatal("unconfigured bulk revocation accepted")
 		}
 	}
 }
