@@ -2533,8 +2533,7 @@ func (ti *TableInstance) updateSlowLocked(key string, updates map[string]interfa
 			case *storage.HashIndex:
 				idx.Set(k, newPointer)
 			case *storage.MultiIndex:
-				idx.Delete(k, pointer)
-				idx.Add(k, newPointer)
+				idx.Relocate(k, pointer, newPointer)
 			}
 		}
 	} else {

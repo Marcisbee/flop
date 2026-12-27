@@ -178,3 +178,50 @@ func TestMultiIndexValidationChecksLookupAndOverlay(t *testing.T) {
 		t.Fatal("accepted unreachable mapped key")
 	}
 }
+
+func TestMultiIndexRelocatePreservesCount(t *testing.T) {
+	for _, mapped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mapped=%t", mapped), func(t *testing.T) {
+			idx := NewMultiIndex()
+			stable := schema.RowPointer{PageNumber: 1}
+			a := schema.RowPointer{PageNumber: 2, SlotIndex: 1}
+			b := schema.RowPointer{PageNumber: 3, SlotIndex: 4}
+			idx.Add("shared", stable)
+			idx.Add("shared", a)
+			if mapped {
+				path := filepath.Join(t.TempDir(), "rows.smidx")
+				if err := WriteMappedMultiIndexFile(path, idx); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				idx, err = ReadMappedMultiIndexFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer idx.Clear()
+
+			const moves = 2049
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				from, to := a, b
+				for range moves {
+					idx.Relocate("shared", from, to)
+					from, to = to, from
+				}
+			}()
+			for range moves {
+				got := idx.GetAll("shared")
+				if len(got) != 2 || got[0] != stable || (got[1] != a && got[1] != b) {
+					<-done
+					t.Fatalf("partial relocation visible to reader: %v", got)
+				}
+			}
+			<-done
+			if got := idx.GetAll("shared"); !slices.Equal(got, []schema.RowPointer{stable, b}) {
+				t.Fatalf("unexpected postings after relocation: %v", got)
+			}
+		})
+	}
+}
