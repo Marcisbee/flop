@@ -1056,9 +1056,10 @@ func (ti *TableInstance) prepareArchiveReplay(entries []storage.WALEntry, commit
 }
 
 func (ti *TableInstance) validateStoredRows() error {
+	validation := storage.NewRowProjection(ti.def.CompiledSchema)
 	var validationErr error
 	if err := ti.tableFile.ForEachRow(func(scanned storage.ScannedRow) bool {
-		if _, err := ti.deserializeCurrentRow(scanned.Data); err != nil {
+		if _, err := ti.deserializeProjectedRow(scanned.Data, validation); err != nil {
 			validationErr = fmt.Errorf("table %q page %d slot %d: corrupt row: %w",
 				ti.Name, scanned.PageNumber, scanned.SlotIndex, err)
 			return false
@@ -1316,7 +1317,7 @@ func (ti *TableInstance) repairIndexesIfNeeded() error {
 		return err
 	}
 	if primaryHealthy {
-		ok, err := ti.secondaryIndexesHealthy()
+		ok, err := ti.checkSecondaryIndexes()
 		if err != nil {
 			return err
 		}
@@ -1355,8 +1356,9 @@ func (ti *TableInstance) primaryIndexHealthy() (bool, error) {
 	}
 	pkField := ti.primaryKeyField()
 	var validationErr error
+	read := ti.indexRowReader(nil)
 	healthy := ti.primaryIndex.Validate(func(key string, pointer schema.RowPointer) bool {
-		row, err := ti.GetByPointer(pointer)
+		row, err := read(pointer)
 		if err != nil {
 			validationErr = err
 			return false
@@ -2642,101 +2644,113 @@ func (ti *TableInstance) uniqueConflictByHashIndex(idx *storage.HashIndex, field
 	return true, nil
 }
 
-func rowPointerEqual(a, b schema.RowPointer) bool {
-	return a.PageNumber == b.PageNumber && a.SlotIndex == b.SlotIndex
+// indexCoverage tracks checked slots for a single validation pass. One word
+// per occupied block of 64 slots keeps the set small even on sparse pages.
+type indexCoverage map[uint64]uint64
+
+func coverageBit(p schema.RowPointer) (uint64, uint64) {
+	slot := uint64(p.PageNumber)<<16 | uint64(p.SlotIndex)
+	return slot >> 6, 1 << (slot & 63)
 }
 
-func (ti *TableInstance) rowPointerMatchesIndexKey(pointer schema.RowPointer, fields []string, matchKey string) (bool, error) {
-	row, err := ti.GetByPointer(pointer)
-	if err != nil {
-		return false, err
+func (covered indexCoverage) mark(p schema.RowPointer) bool {
+	block, bit := coverageBit(p)
+	if covered[block]&bit != 0 {
+		return false
 	}
-	if row == nil || !ti.rowVisibleToScans(row) {
-		return false, nil
+	covered[block] |= bit
+	return true
+}
+
+func (covered indexCoverage) contains(p schema.RowPointer) bool {
+	block, bit := coverageBit(p)
+	return covered[block]&bit != 0
+}
+
+// A detached build may publish new indexes under the table lock. Once
+// ready the index map is stable, including during repairs.
+func (ti *TableInstance) checkSecondaryIndexes() (bool, error) {
+	if !ti.secondaryIndexesReady() {
+		ti.mu.RLock()
+		defer ti.mu.RUnlock()
 	}
-	return secondaryIndexRowKey(fields, row) == matchKey, nil
+	return ti.secondaryIndexesHealthy()
 }
 
 func (ti *TableInstance) secondaryIndexesHealthy() (bool, error) {
-	for _, indexDef := range ti.def.Indexes {
-		if normalizeIndexType(indexDef.Type) == schema.IndexTypeFullText {
+	type check struct {
+		fields  []string
+		multi   bool
+		covered indexCoverage
+	}
+	var checks []check
+	ready := ti.secondaryIndexesReady()
+	for _, def := range ti.def.Indexes {
+		if normalizeIndexType(def.Type) == schema.IndexTypeFullText {
 			continue
 		}
-		indexKey := secondaryIndexKey(indexDef)
-		idx := ti.secondaryIdxs[indexKey]
+		key := secondaryIndexKey(def)
+		idx := ti.secondaryIdxs[key]
+		_, multi := idx.(*storage.MultiIndex)
+		covered := make(indexCoverage)
+		read := ti.indexRowReader(def.Fields)
+		valid := func(key string, pointer schema.RowPointer) bool {
+			if !covered.mark(pointer) {
+				return false // duplicate posting
+			}
+			row, err := read(pointer)
+			if err != nil || !ti.rowVisibleToScans(row) {
+				return false
+			}
+			if multi && allIndexFieldsUnset(row, def.Fields) {
+				return false
+			}
+			return secondaryIndexRowKey(def.Fields, row) == key
+		}
 		switch idx := idx.(type) {
 		case *storage.HashIndex:
-			healthy := true
-			idx.Range(func(key string, pointer schema.RowPointer) bool {
-				ok, err := ti.rowPointerMatchesIndexKey(pointer, indexDef.Fields, key)
-				if err != nil || !ok {
-					healthy = false
-					return false
-				}
-				return true
-			})
-			if !healthy {
+			if !idx.Validate(valid) {
 				return false, nil
 			}
 		case *storage.MultiIndex:
-			healthy := true
-			idx.Range(func(key string, pointers []schema.RowPointer) bool {
-				for _, pointer := range pointers {
-					ok, err := ti.rowPointerMatchesIndexKey(pointer, indexDef.Fields, key)
-					if err != nil || !ok {
-						healthy = false
-						return false
-					}
-				}
-				return true
-			})
-			if !healthy {
+			if !idx.Validate(valid) {
 				return false, nil
 			}
+		default:
+			continue
+		}
+		// An index queued for asynchronous construction can still be incomplete.
+		if ready || !ti.indexesToRebuild[key] {
+			checks = append(checks, check{fields: def.Fields, multi: multi, covered: covered})
 		}
 	}
 
+	// Check the reverse direction without fetching an entire posting list
+	// for each row sharing its key. Only an uncovered slot needs decoding:
+	// pending rows and entirely unset multi-index keys may be absent.
+	healthy := true
 	err := ti.tableFile.ForEachRow(func(scanned storage.ScannedRow) bool {
-		row, err := ti.deserializeCurrentRow(scanned.Data)
-		if err != nil || !ti.rowVisibleToScans(row) {
-			return true
-		}
-		pointer := schema.RowPointer{
-			PageNumber: scanned.PageNumber,
-			SlotIndex:  uint16(scanned.SlotIndex),
-		}
-		for _, indexDef := range ti.def.Indexes {
-			if normalizeIndexType(indexDef.Type) == schema.IndexTypeFullText {
+		pointer := schema.RowPointer{PageNumber: scanned.PageNumber, SlotIndex: uint16(scanned.SlotIndex)}
+		var row map[string]any
+		for _, c := range checks {
+			if c.covered.contains(pointer) {
 				continue
 			}
-			indexKey := secondaryIndexKey(indexDef)
-			matchKey := secondaryIndexRowKey(indexDef.Fields, row)
-			switch idx := ti.secondaryIdxs[indexKey].(type) {
-			case *storage.HashIndex:
-				existing, ok := idx.Get(matchKey)
-				if !ok || !rowPointerEqual(existing, pointer) {
-					return false
+			if row == nil {
+				var err error
+				row, err = ti.deserializeCurrentRow(scanned.Data)
+				if err != nil || !ti.rowVisibleToScans(row) {
+					return true
 				}
-			case *storage.MultiIndex:
-				found := false
-				for _, existing := range idx.GetAll(matchKey) {
-					if rowPointerEqual(existing, pointer) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return false
-				}
+			}
+			if !c.multi || !allIndexFieldsUnset(row, c.fields) {
+				healthy = false
+				return false
 			}
 		}
 		return true
 	})
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return healthy, err
 }
 
 // applyIndexChanges removes old index entries and adds new ones for changed fields.
@@ -3759,7 +3773,31 @@ func (ti *TableInstance) ScanArchived(limit, offset int) ([]*storage.ArchivedRow
 	return out, total, err
 }
 
+// indexRowReader returns a reader for one index validation pass. Only the
+// primary key and indexed fields are needed. Neither the row nor the buffer
+// escapes the pass, and the page lock is released before decoding.
+func (ti *TableInstance) indexRowReader(fields []string) func(schema.RowPointer) (map[string]any, error) {
+	names := append([]string{ti.primaryKeyField()}, fields...)
+	projection := storage.NewRowProjection(ti.def.CompiledSchema, names...)
+	var raw []byte
+	return func(pointer schema.RowPointer) (map[string]any, error) {
+		page, err := ti.tableFile.GetPage(pointer.PageNumber)
+		if err != nil {
+			return nil, err
+		}
+		raw = page.ReadRowInto(int(pointer.SlotIndex), raw)
+		if raw == nil {
+			return nil, nil
+		}
+		return ti.deserializeProjectedRow(raw, projection)
+	}
+}
+
 func (ti *TableInstance) deserializeCurrentRow(rawData []byte) (map[string]interface{}, error) {
+	return ti.deserializeProjectedRow(rawData, nil)
+}
+
+func (ti *TableInstance) deserializeProjectedRow(rawData []byte, projection *storage.RowProjection) (map[string]interface{}, error) {
 	if len(rawData) < 2 {
 		return nil, storage.ErrShortBuffer
 	}
@@ -3783,7 +3821,14 @@ func (ti *TableInstance) deserializeCurrentRow(rawData []byte) (map[string]inter
 		}
 	}
 
-	row, decodedVersion, _, err := storage.DeserializeRow(rawData, 0, ti.def.CompiledSchema)
+	var row map[string]any
+	var decodedVersion uint16
+	var err error
+	if projection != nil {
+		row, decodedVersion, _, err = projection.Decode(rawData)
+	} else {
+		row, decodedVersion, _, err = storage.DeserializeRow(rawData, 0, ti.def.CompiledSchema)
+	}
 	if err != nil {
 		return nil, err
 	}

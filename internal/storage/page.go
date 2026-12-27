@@ -216,6 +216,11 @@ func (p *Page) InsertRow(rowData []byte) int {
 
 // ReadRow reads row data at the given slot index.
 func (p *Page) ReadRow(slotIndex int) []byte {
+	return p.ReadRowInto(slotIndex, nil)
+}
+
+// ReadRowInto copies a row under the page lock, reusing dst's storage if possible.
+func (p *Page) ReadRowInto(slotIndex int, dst []byte) []byte {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if slotIndex >= int(p.SlotCount) {
@@ -225,9 +230,12 @@ func (p *Page) ReadRow(slotIndex int) []byte {
 	if length == 0 {
 		return nil // deleted
 	}
-	result := make([]byte, length)
-	copy(result, p.Data[off:off+length])
-	return result
+	if cap(dst) < int(length) {
+		dst = make([]byte, length)
+	}
+	dst = dst[:length]
+	copy(dst, p.Data[off:off+length])
+	return dst
 }
 
 // DeleteRow marks a slot as deleted and reports whether it contained a row.

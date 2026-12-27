@@ -99,3 +99,30 @@ func writeValue(enc *jsontext.Encoder, v any, depth int) error {
 		return json.MarshalEncode(enc, v)
 	}
 }
+
+// ValidValue checks whether Unmarshal into an empty interface would succeed
+// without constructing a tree of Go maps and slices.
+func ValidValue(data []byte) bool {
+	return Unmarshal(data, &valueValidator{}) == nil
+}
+
+type valueValidator struct{}
+
+func (*valueValidator) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	depth := dec.StackDepth()
+	for {
+		token, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		// Syntax validation alone accepts numbers outside the float64 range.
+		if token.Kind() == '0' {
+			if _, err := token.Float(); err != nil {
+				return err
+			}
+		}
+		if dec.StackDepth() == depth {
+			return nil
+		}
+	}
+}

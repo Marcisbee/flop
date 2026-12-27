@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -345,6 +346,10 @@ func (m *MultiIndex) Add(key string, pointer schema.RowPointer) {
 func (m *MultiIndex) GetAll(key string) []schema.RowPointer {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.getAllLocked(key)
+}
+
+func (m *MultiIndex) getAllLocked(key string) []schema.RowPointer {
 	if m.mapped != nil {
 		base := m.mapped.GetAll(key)
 		added := m.data[key]
@@ -509,6 +514,35 @@ func newMultiIndexWithMapped(base *mappedMultiBase, release func()) *MultiIndex 
 func (m *MultiIndex) Range(fn func(string, []schema.RowPointer) bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	m.rangeLocked(fn)
+}
+
+// Validate checks each posting once and verifies that mapped keys are reachable
+// through binary search. As with HashIndex.Validate, valid runs under the read
+// lock and must not call back into this index.
+func (m *MultiIndex) Validate(valid func(string, schema.RowPointer) bool) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	healthy := true
+	m.rangeLocked(func(key string, pointers []schema.RowPointer) bool {
+		// In-memory iteration already visits the lookup slices directly.
+		// Compare mapped results once per key, including overlay changes.
+		if m.mapped != nil && !slices.Equal(m.getAllLocked(key), pointers) {
+			healthy = false
+			return false
+		}
+		for _, pointer := range pointers {
+			if !valid(key, pointer) {
+				healthy = false
+				return false
+			}
+		}
+		return true
+	})
+	return healthy
+}
+
+func (m *MultiIndex) rangeLocked(fn func(string, []schema.RowPointer) bool) {
 	if m.mapped != nil {
 		seen := make(map[string]struct{}, len(m.data))
 		for k, extra := range m.data {

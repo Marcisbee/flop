@@ -144,3 +144,37 @@ func TestMultiIndexGetAllReturnsSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiIndexValidationChecksLookupAndOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.smidx")
+	base := NewMultiIndex()
+	for i, key := range []string{"a", "b", "c"} {
+		base.Add(key, schema.RowPointer{PageNumber: uint32(i)})
+	}
+	if err := WriteMappedMultiIndexFile(path, base); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := ReadMappedMultiIndexFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Clear()
+	idx.Delete("b", schema.RowPointer{PageNumber: 1})
+	idx.Add("a", schema.RowPointer{PageNumber: 3})
+	idx.Add("d", schema.RowPointer{PageNumber: 4})
+	var visited int
+	if !idx.Validate(func(k string, p schema.RowPointer) bool {
+		visited++
+		return k == map[uint32]string{0: "a", 2: "c", 3: "a", 4: "d"}[p.PageNumber]
+	}) || visited != 4 {
+		t.Fatalf("expected four live postings, visited %d", visited)
+	}
+
+	// Range still sees the same keys after swapping offsets, but a binary
+	// search can no longer resolve all of them.
+	offsets := idx.mapped.offsets
+	offsets[0], offsets[2] = offsets[2], offsets[0]
+	if idx.Validate(func(string, schema.RowPointer) bool { return true }) {
+		t.Fatal("accepted unreachable mapped key")
+	}
+}
