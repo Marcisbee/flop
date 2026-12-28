@@ -2,6 +2,7 @@ package flop
 
 import (
 	"bytes"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,5 +103,117 @@ func TestBuiltInSuperadminSetupLoginAndAdminVisibility(t *testing.T) {
 	}
 	if rowsPage.Rows[0]["password"] != "[REDACTED]" {
 		t.Fatalf("expected redacted password, got %#v", rowsPage.Rows[0]["password"])
+	}
+}
+
+func TestAdminRowUpload(t *testing.T) {
+	app := New(Config{DataDir: t.TempDir()})
+	Define(app, "photos", func(s *SchemaBuilder) {
+		s.String("id").Primary()
+		s.FileSingle("image", "image/png")
+	})
+	db, err := app.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Table("photos").Insert(map[string]any{"id": "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	cfg := MountDefaultAdmin(mux, &EngineAdminProvider{DB: db})
+	token := setupAndLoginSuperadmin(t, mux, cfg.SetupToken)
+	upload := func(auth, id string, data []byte) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, err := writer.CreateFormFile("file", "photo.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		part.Write(data)
+		writer.Close()
+		req := httptest.NewRequest("POST", "/_/api/tables/photos/rows/"+id+"/files/image", &body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+auth)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	png := makeSolidPNG(t, 20, 20)
+	if rec := upload("", "p1", png); rec.Code != 401 {
+		t.Fatal(rec.Code)
+	}
+	if rec := upload(token, "missing", png); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
+	if rec := upload(token, "p1", []byte("not an image")); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
+	rec := upload(token, "p1", png)
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var ref FileRef
+	if err := jsonx.Unmarshal(rec.Body.Bytes(), &ref); err != nil || ref.Mime != "image/png" || ref.Path == "" {
+		t.Fatal(rec.Body.String())
+	}
+	req := httptest.NewRequest("PUT", "/_/api/tables/photos/rows/p1", strings.NewReader(`{"image":`+rec.Body.String()+"}"))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	row, err := db.Table("photos").Get("p1")
+	if err != nil || row["image"] == nil {
+		t.Fatalf("expected attached image: %#v %v", row, err)
+	}
+
+	preview := func(auth, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/_/api/media/file?path="+path, nil)
+		req.Header.Set("Authorization", "Bearer "+auth)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := preview("", ref.Path); rec.Code != 401 {
+		t.Fatal(rec.Code)
+	}
+	if rec := preview(token, ref.Path); rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), png) || rec.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatal(rec.Code)
+	}
+	if rec := preview(token, ref.Path+"/other"); rec.Code != 404 {
+		t.Fatal(rec.Code)
+	}
+	if _, err := db.Table("photos").Update("p1", map[string]any{"image": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := preview(token, ref.Path); rec.Code != 404 {
+		t.Fatal(rec.Code)
+	}
+}
+
+func TestAdminReadOnlyPage(t *testing.T) {
+	app := New(Config{DataDir: t.TempDir()})
+	db, err := app.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Limit the provider to the two read methods.
+	mux := http.NewServeMux()
+	MountDefaultAdmin(mux, struct{ AdminProvider }{&EngineAdminProvider{DB: db}})
+	req := httptest.NewRequest("GET", "/_/api/tables", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Header().Get("X-Flop-Admin") != "tables" {
+		t.Fatalf("expected read-only tools, got %d %v", rec.Code, rec.Header())
+	}
+	req = httptest.NewRequest("GET", "/_", nil)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	page := rec.Body.String()
+	if !strings.Contains(page, "'flop_admin_token','no-auth'") || strings.Contains(page, "@include ") || strings.Contains(page, "https://esm.sh/") {
+		t.Fatal("expected a standalone admin page with no-auth bootstrap")
 	}
 }

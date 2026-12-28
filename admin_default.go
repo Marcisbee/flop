@@ -83,6 +83,13 @@ type AdminMediaProvider interface {
 	AdminMediaRows(limit, offset int, search string, orphansOnly bool) ([]AdminMediaRow, int, error)
 }
 
+// AdminFileProvider stages an upload for a row. The editor commits the
+// returned reference with the rest of the changes through AdminUpdateRow.
+type AdminFileProvider interface {
+	AdminServeFile(w http.ResponseWriter, r *http.Request, path string)
+	AdminStoreFile(table, pk, field, filename string, data []byte) (*FileRef, error)
+}
+
 type AdminBackupProvider interface {
 	AdminBackupBusy() bool
 	AdminEmailSettings() (EmailSettings, error)
@@ -219,6 +226,7 @@ func defaultAdminHandler(provider AdminProvider, cfg *AdminConfig) http.Handler 
 	sseProvider, sseEnabled := provider.(AdminSSEProvider)
 	filterProvider, filterEnabled := provider.(AdminFilterProvider)
 	mediaProvider, mediaEnabled := provider.(AdminMediaProvider)
+	fileProvider, filesEnabled := provider.(AdminFileProvider)
 	backupProvider, backupEnabled := provider.(AdminBackupProvider)
 	analyticsProvider, analyticsCapable := provider.(AdminAnalyticsProvider)
 	indexStatsProvider, indexStatsCapable := provider.(AdminIndexStatsProvider)
@@ -736,6 +744,28 @@ func defaultAdminHandler(provider AdminProvider, cfg *AdminConfig) http.Handler 
 				adminJSONError(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+			// Advertise optional admin tools without probing expensive endpoints
+			// or changing the table list payload.
+			features := []string{"tables"}
+			for _, feature := range []struct {
+				name    string
+				enabled bool
+			}{
+				{"write", writeEnabled},
+				{"files", filesEnabled && writeEnabled},
+				{"archive", archiveEnabled},
+				{"media", mediaEnabled},
+				{"settings", backupEnabled},
+				{"workflow", workflowEnabled},
+				{"live", sseEnabled},
+				{"analytics", getAnalytics() != nil},
+				{"indexes", indexStatsCapable},
+			} {
+				if feature.enabled {
+					features = append(features, feature.name)
+				}
+			}
+			w.Header().Set("X-Flop-Admin", strings.Join(features, ","))
 			adminJSONResp(w, http.StatusOK, map[string]any{
 				"tables": tables,
 			})
@@ -761,6 +791,15 @@ func defaultAdminHandler(provider AdminProvider, cfg *AdminConfig) http.Handler 
 				return
 			}
 			adminJSONResp(w, http.StatusOK, map[string]any{"tables": tables})
+			return
+		}
+
+		if path == "/_/api/media/file" && r.Method == http.MethodGet && filesEnabled {
+			if authEnabled && !isAuthorizedRequest(r, authProvider) {
+				adminJSONError(w, "authentication required", http.StatusUnauthorized)
+				return
+			}
+			fileProvider.AdminServeFile(w, r, r.URL.Query().Get("path"))
 			return
 		}
 
@@ -1122,6 +1161,33 @@ func defaultAdminHandler(provider AdminProvider, cfg *AdminConfig) http.Handler 
 		if strings.HasPrefix(path, "/_/api/tables/") {
 			if authEnabled && !isAuthorizedRequest(r, authProvider) {
 				adminJSONError(w, "authentication required", http.StatusUnauthorized)
+				return
+			}
+
+			parts := strings.Split(strings.TrimPrefix(path, "/_/api/tables/"), "/")
+			if len(parts) == 5 && parts[1] == "rows" && parts[3] == "files" {
+				if !writeEnabled || !filesEnabled || r.Method != http.MethodPost {
+					adminJSONError(w, "upload not supported", http.StatusMethodNotAllowed)
+					return
+				}
+				r.Body = http.MaxBytesReader(w, r.Body, defaultMaxRequestBodyBytes)
+				file, header, err := r.FormFile("file")
+				if err != nil {
+					adminJSONError(w, "expected a file in a multipart request up to 32 MiB", http.StatusBadRequest)
+					return
+				}
+				defer file.Close()
+				data, err := io.ReadAll(file)
+				if err != nil {
+					adminJSONError(w, "could not read file", http.StatusBadRequest)
+					return
+				}
+				ref, err := fileProvider.AdminStoreFile(parts[0], parts[2], parts[4], header.Filename, data)
+				if err != nil {
+					adminJSONError(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				adminJSONResp(w, http.StatusOK, ref)
 				return
 			}
 
