@@ -122,29 +122,20 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
       ${issue(task.error || table.refreshError)}
     </div>`
     }
-    <section class="card">
-      <div class="section-head">
+    <section class="card records">
+      <div class="section-head row-tools">
         ${
           archived
-            ? html`<strong>Archived rows</strong>`
-            : html`<div class="flex row-search">
+            ? html`<strong class="grow">Archived rows</strong>`
+            : html`
           <${Search} hint="Search rows" value=${query} change=${(v) => {
             search(v);
             if (!v) submit('');
           }} submit=${() => submit(query)}/>
-          <button onClick=${() => open('filter')}>${icon('list-filter')}Filter</button>
-        </div>`
+          <button title="Filter" aria-label="Filter" onClick=${() => open('filter')}>${icon('list-filter')}<span>Filter</span></button>`
         }
-        <div class="flex">
-          <button onClick=${() => open('columns')}>${icon('columns-3')}Columns</button>
-          <select aria-label="Rows per page" value=${limit} onChange=${(e) => {
-            size(+e.target.value);
-            go(1);
-          }}>
-            ${[10, 25, 50, 100].map((n) => html`<option value=${n}>${n} rows</option>`)}
-          </select>
-          ${tool('refresh-cw', 'Reload rows', () => reload())}
-        </div>
+        <button title="Columns" aria-label="Columns" onClick=${() => open('columns')}>${icon('columns-3')}<span>Columns</span></button>
+        ${tool('refresh-cw', 'Reload rows', () => reload())}
       </div>
       ${applied && html`<button class="tag purple applied" onClick=${() => submit('')}><span class="cut">${applied}</span>${icon('x')}</button>`}
       ${
@@ -170,7 +161,7 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
                         e.stopPropagation();
                         start(row);
                       }}>${cell(row[k], schema?.[k])}</button>`
-                    : html`<small>${k}</small>${cell(row[k], schema?.[k])}`
+                    : html`<small class="cut">${k}</small><span class="cut">${cell(row[k], schema?.[k])}</span>`
                 }
               </td>`,
               )}
@@ -179,7 +170,7 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
             )}</tbody></table>
           </div>`
         }
-        <${Pager} data=${result.data} page=${page} change=${go}/>
+        <${Pager} data=${result.data} page=${page} change=${go} limit=${limit} resize=${size}/>
       `
       }
     </section>
@@ -243,7 +234,7 @@ function Reference({ field, tables, value, change, label }) {
     show ? '/tables/' + enc(field.refTable) + '/rows?limit=50&search=' + enc(query) : null,
   );
   const key = field.refField || Object.keys(tables.find((t) => t.name === field.refTable)?.schema || {})[0];
-  return html`<div class="stack">
+  return html`<div class="field">
     <${Field} ...${{ value, change, label }} placeholder="Row ID"/>
     <details onToggle=${(e) => pick(e.target.open)}><summary>Find in ${field.refTable}</summary>
       <${Search} hint="Search related rows" value=${query} change=${search}/>
@@ -357,7 +348,7 @@ function Editor({ base, table, cols, pk, tables, selected, close, refresh, actio
     if (fileTypes.includes(f.type)) {
       const multi = f.type === 'fileMulti';
       const items = values[k] || [selected?.[k]].flat().filter(Boolean);
-      return html`<div class="stack">${label}
+      return html`<div class="field">${label}
         <small>${[...(f.mimeTypes || []), f.maxUploadBytes ? fmtBytes(f.maxUploadBytes) + ' maximum' : ''].filter(Boolean).join(' · ')}</small>
         ${items.map(
           (item, i) => html`<div class="between">

@@ -37,10 +37,16 @@ function Search({ value, change, hint = 'Search', submit }) {
   </div>`;
 }
 
-function Pager({ data, page, change }) {
+function Pager({ data, page, change, limit, resize }) {
   const max = data.pages || 1;
   return html`<div class="pager between">
     <span>${fmtCount(data.total)} ${data.total === 1 ? 'result' : 'results'}</span>
+    ${resize && html`<select aria-label="Rows per page" value=${limit} onChange=${(e) => {
+      resize(+e.target.value);
+      change(1);
+    }}>
+      ${[10, 25, 50, 100].map((n) => html`<option value=${n}>${n} rows</option>`)}
+    </select>`}
     <div class="flex">${tool('chevron-left', 'Previous page', () => change(page - 1), page <= 1)}
       ${page} / ${fmtCount(max)}
       ${tool('chevron-right', 'Next page', () => change(page + 1), page >= max)}

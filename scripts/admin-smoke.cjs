@@ -11,8 +11,13 @@ async function check(browser) {
   page.on('pageerror', (error) => errors.push(error.message));
   const table = {
     name: 'posts',
-    rowCount: 1,
-    schema: { id: { type: 'string' }, title: { type: 'string' }, published: { type: 'boolean' } },
+    rowCount: 25,
+    schema: {
+      id: { type: 'string' },
+      title: { type: 'string' },
+      published: { type: 'boolean' },
+      createdAt: { type: 'timestamp' },
+    },
   };
   const archived = {
     ...table,
@@ -20,7 +25,10 @@ async function check(browser) {
     readOnly: true,
     schema: { ...table.schema, _archiveId: { type: 'string' } },
   };
-  const row = { id: 'post-1', title: 'First post', published: false };
+  const row = { id: 'post-1', title: 'First post', published: false, createdAt: Date.UTC(2026, 0, 1) };
+  const rows = Array.from({ length: table.rowCount }, (_, i) =>
+    i ? { ...row, id: 'post-' + (i + 1), title: 'Post ' + (i + 1) } : row,
+  );
   const writes = [];
   let features = 'tables,archive,write';
   const base = 'https://flop.test/_';
@@ -38,10 +46,17 @@ async function check(browser) {
       writes.push([req.method(), path, req.postDataJSON()]);
       return route.fulfill({ json: { ok: true } });
     }
+    const params = new URL(req.url()).searchParams;
+    const offset = Number(params.get('offset'));
+    const limit = Number(params.get('limit')) || rows.length;
     const result = {
       '/tables': { tables: [table] },
       '/archive/tables': { tables: [archived] },
-      '/tables/posts/rows': { rows: [row], total: 1, pages: 1 },
+      '/tables/posts/rows': {
+        rows: rows.slice(offset, offset + limit),
+        total: rows.length,
+        pages: Math.ceil(rows.length / limit),
+      },
       '/archive/tables/posts/rows': { rows: [{ ...row, _archiveId: 'archive-7' }], total: 1, pages: 1 },
     }[path];
     if (!result) errors.push('Unexpected request: ' + req.url());
@@ -55,6 +70,19 @@ async function check(browser) {
   await button('Toggle navigation').click();
   await page.locator('dialog').getByRole('link', { name: 'Tables' }).click();
   await page.locator('main').getByRole('link', { name: /posts/ }).click();
+  await post.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  const visibleRows = () =>
+    page.locator('tbody tr').evaluateAll((items) => {
+      const bottom = Math.min(innerHeight, document.querySelector('.pager').getBoundingClientRect().top);
+      return items.filter((tr) => tr.getBoundingClientRect().bottom <= bottom).length;
+    });
+  assert.ok((await visibleRows()) >= 9, 'Compact mobile rows');
+  await page.getByLabel('Rows per page').selectOption('10');
+  await page.getByText('1 / 3').waitFor();
+  await button('Next page').click();
+  await button('Post 11').waitFor();
+  await page.getByLabel('Rows per page').selectOption('25');
   await post.click();
   await page.getByLabel('title', { exact: true }).fill('Second post');
   await button('Close').click();
@@ -83,6 +111,7 @@ async function check(browser) {
       'Overflow at ' + width,
     );
   }
+  assert.ok((await visibleRows()) >= 15, 'Compact desktop rows');
   await post.click();
   await page.getByText('Row details').waitFor();
   assert.equal(await button('Save changes').count(), 0);

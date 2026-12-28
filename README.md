@@ -31,6 +31,7 @@ the setup link printed by the demo to create a superadmin. Press **Ctrl+K**
 or **⌘K** to jump to a table or page. On phones, use the search icon.
 
 - [Overview](docs/admin/overview.png) shows live row counts and request activity when supported.
+- In the [desktop grid](docs/admin/records.png), the first field stays visible as you scroll across columns. Change the number of rows per page next to the page controls.
 - [Tables on mobile](docs/admin/mobile-rows.png) show a few fields per record. Tap a row to see all fields, inspect saved JSON or edit it. Use **Columns** to change the visible fields.
 - Search text fields or use **Filter** to build an expression such as
   `published=true && title~"Flop"`. Press **Ctrl+S** or **⌘S** in the editor to save.
