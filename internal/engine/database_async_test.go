@@ -800,3 +800,30 @@ func TestFullTextIndexPersistsAcrossCleanRestart(t *testing.T) {
 		t.Fatalf("search persisted full-text index: rows=%d err=%v", len(rows), err)
 	}
 }
+
+func TestAsyncIndexesReadyBeforeFirstWrite(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"new", "reopened"} {
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t, dir, true, true)
+			defer db.Close()
+			ti := mustTable(t, db)
+			if ti.indexBuildDone != nil || !ti.secondaryIndexesReady() || !ti.secondaryIndexesFresh() {
+				t.Fatal("empty table should open with ready indexes and no background builder")
+			}
+			if name == "new" {
+				return
+			}
+			seedMovies(t, ti, 2)
+			if _, ok := ti.FindByIndex([]string{"slug"}, "slug-000000"); !ok {
+				t.Fatal("first unique posting missing")
+			}
+			if got := ti.FindAllByIndex([]string{"genre"}, "action"); len(got) != 1 {
+				t.Fatalf("first non-unique postings = %v", got)
+			}
+			if rows, err := ti.SearchFullText([]string{"title"}, "sherlock", 1); err != nil || len(rows) != 1 {
+				t.Fatalf("first full-text result: rows=%d err=%v", len(rows), err)
+			}
+		})
+	}
+}

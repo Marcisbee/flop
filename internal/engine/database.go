@@ -824,6 +824,10 @@ func (ti *TableInstance) open(dataDir string, meta *schema.StoredMeta, pubsub *P
 	}
 	ti.initializeAutoIncrementCounters()
 
+	// After WAL replay a table with no pages has nothing to index. Its new
+	// indexes are already complete. Queueing a builder would force the first
+	// readers through fallback scans, which skip rows being updated.
+	emptyAsync := ti.db.asyncSecondaryIndexes && atomic.LoadUint32(&ti.tableFile.PageCount) == 0
 	forceSecondaryRebuild := replayed || forcePrimaryRebuild
 
 	// Auto-create unique indexes for fields with Unique flag
@@ -852,7 +856,7 @@ func (ti *TableInstance) open(dataDir string, meta *schema.StoredMeta, pubsub *P
 	for _, indexDef := range ti.def.Indexes {
 		indexKey := secondaryIndexKey(indexDef)
 		ti.indexDefsByKey[indexKey] = indexDef
-		if forceSecondaryRebuild {
+		if forceSecondaryRebuild || emptyAsync {
 			if normalizeIndexType(indexDef.Type) == schema.IndexTypeFullText {
 				ti.secondaryIdxs[indexKey] = storage.NewFullTextIndex()
 			} else if indexDef.Unique {
@@ -860,7 +864,9 @@ func (ti *TableInstance) open(dataDir string, meta *schema.StoredMeta, pubsub *P
 			} else {
 				ti.secondaryIdxs[indexKey] = storage.NewMultiIndex()
 			}
-			ti.indexesToRebuild[indexKey] = true
+			if !emptyAsync {
+				ti.indexesToRebuild[indexKey] = true
+			}
 			continue
 		}
 		if normalizeIndexType(indexDef.Type) == schema.IndexTypeFullText {
@@ -902,7 +908,7 @@ func (ti *TableInstance) open(dataDir string, meta *schema.StoredMeta, pubsub *P
 	if len(ti.def.Indexes) == 0 {
 		return nil
 	}
-	ti.setIndexesFresh(manifestValid)
+	ti.setIndexesFresh(manifestValid || emptyAsync)
 	if len(ti.indexesToRebuild) == 0 {
 		ti.setIndexesReady(true)
 		return nil
