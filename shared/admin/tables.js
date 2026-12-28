@@ -14,10 +14,29 @@ const safeURL = (file) => {
       return url.href;
   } catch {}
 };
-function cell(value, field) {
+const compactTime = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+const shortTime = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'short',
+  timeStyle: 'short',
+  hourCycle: 'h23',
+});
+function cell(value, field, primary, linked = false) {
   if (value == null || value === '') return html`<span class="muted">—</span>`;
   if (field?.type === 'bcrypt' || value === '[REDACTED]') return '••••••';
-  if (field?.type === 'timestamp') return when(value);
+  if (field?.type === 'timestamp' && !Number.isNaN(new Date(value).getTime()))
+    return html`<time title=${when(value)}><span>${compactTime.format(new Date(value))}</span><span>${shortTime.format(new Date(value))}</span></time>`;
+  if (linked)
+    return html`<a class="reference" href=${'#' + tableURL(field.refTable) + '/' + enc(value)}
+      title=${'View in ' + field.refTable} onClick=${(e) => e.stopPropagation()}><code>${String(value)}</code></a>`;
+  if (primary || field?.type === 'ref') return html`<code class="identity">${String(value)}</code>`;
   if (field?.type === 'enum' || typeof value === 'boolean')
     return html`<span class=${'tag ' + (value === true ? 'positive' : value === false ? '' : 'purple')}>${String(value)}</span>`;
   if (field?.type === 'fileSingle') return fileDisplayName(value);
@@ -25,7 +44,7 @@ function cell(value, field) {
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
-function Rows({ table, archived, tables, has, changes, reload, rowID }) {
+function Rows({ table, archived, tables, has, changes, reload, rowID, favorites, toggle, find }) {
   const { name, schema } = table;
   const [page, go] = useState(1);
   const [limit, size] = useState(25);
@@ -37,7 +56,7 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
   }
   const [query, search] = useState(initial);
   const [applied, apply] = useState(initial);
-  const [hidden, hide] = useState([]);
+  const [layout, saveLayout] = usePreference('flop_admin_columns/' + tableURL(name, archived), {});
   const [modal, open] = useState('');
   const [selected, select] = useState(null);
   const [action, ask] = useState('');
@@ -58,7 +77,19 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
     'createdAt',
     pk,
   ];
-  const visible = [...new Set([...priority, ...cols])].filter((k) => cols.includes(k) && !hidden.includes(k));
+  const defaults = [...new Set([...priority, ...cols])].filter((k) => cols.includes(k));
+  const { visible } = columnLayout(defaults, layout);
+  // Only link IDs that can be resolved by the primary-key route.
+  const links = new Set(
+    visible.filter((k) => {
+      const field = schema?.[k];
+      if (field?.type !== 'ref') return false;
+      const target = tables.find((t) => t.name === field.refTable);
+      return target?.schema && (!field.refField || field.refField === Object.keys(target.schema)[0]);
+    }),
+  );
+  const numberWidth = Math.max(3, fmtCount(page * limit).length);
+  const index = selected ? rows.findIndex((r) => r[pk] === selected[pk]) : -1;
   useEffect(() => {
     if (changes.has(name) || changes.has('*')) result.reload();
   }, [changes]);
@@ -93,8 +124,7 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
     go(1);
     open('');
   }
-  const stale =
-    selected && result.data && !rows.some((r) => r[pk] === selected[pk] && sameValue(r, selected));
+  const stale = selected && result.data && !sameValue(rows[index], selected);
   const actions =
     !stale &&
     selected?.[pk] != null &&
@@ -104,8 +134,14 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
     ${has('archive') && html`<button onClick=${() => ask(archived ? 'Restore' : 'Archive')}>${icon(archived ? 'archive-restore' : 'archive')}${archived ? 'Restore' : 'Archive'}</button>`}
   `;
   return html`
-    <${Heading} name=${name}>
-      <button onClick=${() => open('schema')}>${icon('code-xml')}Schema</button>
+    <${Heading} name=${html`<span class="table-title flex">
+      <button class="plain" aria-label="Switch table" title=${'Switch table · ' + name}
+        onClick=${() => find(archived ? 'archives' : 'tables')}>
+        ${icon(archived ? 'archive' : 'table-2', 21)}<span class="cut">${name}</span>${icon('chevrons-up-down', 16)}
+      </button>
+      ${!archived && html`<${Favorite} ...${{ name, favorites, toggle }}/>`}
+    </span>`}>
+      <button class="schema-button" title="Schema" aria-label="Schema" onClick=${() => open('schema')}>${icon('code-xml')}<span>Schema</span></button>
       ${writable && html`<button class="primary" onClick=${() => start(null)}>${icon('plus')}New row</button>`}
       ${archived && html`<a class="button" href=${'#' + tableURL(name)}>Open table</a>`}
     <//>
@@ -134,7 +170,7 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
           }} submit=${() => submit(query)}/>
           <button title="Filter" aria-label="Filter" onClick=${() => open('filter')}>${icon('list-filter')}<span>Filter</span></button>`
         }
-        <button title="Columns" aria-label="Columns" onClick=${() => open('columns')}>${icon('columns-3')}<span>Columns</span></button>
+        <button title="Columns" aria-label="Columns" class=${sameValue(visible, defaults) ? '' : 'custom-layout'} onClick=${() => open('columns')}>${icon('columns-3')}<span>Columns</span></button>
         ${tool('refresh-cw', 'Reload rows', () => reload())}
       </div>
       ${applied && html`<button class="tag purple applied" onClick=${() => submit('')}><span class="cut">${applied}</span>${icon('x')}</button>`}
@@ -144,12 +180,23 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
           : html`
         ${
           !rows.length
-            ? empty(applied ? 'No matches. Change or clear your filter.' : 'No rows yet')
+            ? empty(
+                applied ? 'No matching rows' : archived ? 'No archived rows' : 'No rows yet',
+                applied ? 'search' : archived ? 'archive' : 'table-2',
+                applied
+                  ? html`<button onClick=${() => submit('')}>Clear search and filters</button>`
+                  : writable &&
+                      html`<button onClick=${() => start(null)}>${icon('plus')}Create the first row</button>`,
+              )
             : html`
           <div class="grid-scroll">
-            <table><thead><tr>${visible.map((k) => html`<th>${icon(k === pk ? 'key-round' : numeric.includes(schema?.[k]?.type) ? 'hash' : 'type', 14)} ${k}</th>`)}<th/></tr></thead>
+            <table aria-label=${name} style=${{ '--digits': numberWidth }}><thead><tr>${visible.map(
+              (k, i) => html`<th scope="col" title=${k}>
+              ${i === 0 && html`<span class="ordinal" aria-hidden="true">#</span>`}
+              ${icon(fieldGlyph(schema?.[k], k === pk), 15)} ${k}</th>`,
+            )}<th/></tr></thead>
             <tbody>${rows.map(
-              (row) => html`<tr onClick=${() => start(row)}>
+              (row, n) => html`<tr class=${n === index ? 'selected' : ''} onClick=${() => start(row)}>
               ${visible.map(
                 (
                   k,
@@ -157,11 +204,12 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
                 ) => html`<td title=${typeof row[k] === 'string' && schema?.[k]?.type !== 'bcrypt' ? row[k] : ''}>
                 ${
                   i === 0
-                    ? html`<button class="plain cut" onClick=${(e) => {
+                    ? html`<span class="ordinal" aria-hidden="true">${fmtCount((page - 1) * limit + n + 1)}</span>
+                      <button class="plain cut" onClick=${(e) => {
                         e.stopPropagation();
                         start(row);
-                      }}>${cell(row[k], schema?.[k])}</button>`
-                    : html`<small class="cut">${k}</small><span class="cut">${cell(row[k], schema?.[k])}</span>`
+                      }}>${cell(row[k], schema?.[k], k === pk)}</button>`
+                    : html`<small class="cut">${k}</small><span class="cut">${cell(row[k], schema?.[k], k === pk, links.has(k))}</span>`
                 }
               </td>`,
               )}
@@ -176,23 +224,22 @@ function Rows({ table, archived, tables, has, changes, reload, rowID }) {
     </section>
     ${modal === 'filter' && html`<${Filter} ...${{ cols, schema, submit, query, close }}/>`}
     ${
-      ['columns', 'schema'].includes(modal) &&
-      html`<${Dialog} name=${title(modal)} close=${close} actions=${html`<button onClick=${close}>Done</button>`}>
-      ${
-        modal === 'schema'
-          ? html`<${Schema} ...${{ schema, pk, cols }}/>`
-          : cols.map(
-              (k) => html`
-        <label class="between"><span>${k} <small>${schema?.[k]?.type}</small></span>
-          <input type="checkbox" checked=${!hidden.includes(k)} disabled=${visible.length === 1 && visible[0] === k}
-            onChange=${(e) => hide(e.target.checked ? hidden.filter((c) => c !== k) : [...hidden, k])}/></label>`,
-            )
-      }
+      modal === 'columns' &&
+      html`<${Columns} ...${{ defaults, schema, pk, close }} saved=${layout}
+        apply=${(next) => {
+          saveLayout(next);
+          close();
+        }}/>`
+    }
+    ${
+      modal === 'schema' &&
+      html`<${Dialog} name="Schema" close=${close} actions=${html`<button onClick=${close}>Done</button>`}>
+      <${Schema} ...${{ schema, pk, cols }}/>
     <//>`
     }
     ${
       modal === 'row' &&
-      html`<${Editor} ...${{ base, table, cols, pk, tables, selected, close, refresh, actions, writable, has }}
+      html`<${Editor} key=${selected?.[pk]} ...${{ base, table, cols, pk, tables, selected, close, refresh, actions, writable, has, rows, index, select, label }}
       stale=${stale}/>`
     }
     ${
@@ -256,7 +303,24 @@ function Reference({ field, tables, value, change, label }) {
   </div>`;
 }
 
-function Editor({ base, table, cols, pk, tables, selected, close, refresh, actions, writable, has, stale }) {
+function Editor({
+  base,
+  table,
+  cols,
+  pk,
+  tables,
+  selected,
+  close,
+  refresh,
+  actions,
+  writable,
+  has,
+  stale,
+  rows,
+  index,
+  select,
+  label: titleField,
+}) {
   const create = !selected;
   const [view, setView] = useState('fields');
   const [values, set] = useState({});
@@ -401,6 +465,15 @@ function Editor({ base, table, cols, pk, tables, selected, close, refresh, actio
     return html`<${Field} ...${props} ...${{ options, type }} hint=${f.type === 'timestamp' && value ? when(+value) : ''}/>`;
   }
   const dirty = Object.keys(values).length > 0;
+  const fields = [pk, titleField, ...cols].filter((k, i, all) => cols.includes(k) && all.indexOf(k) === i);
+  const navigation =
+    selected &&
+    index >= 0 &&
+    html`<div class="record-nav flex">
+    ${tool('chevron-left', 'Previous record', () => select(rows[index - 1]), !index || dirty || stale || task.busy)}
+    <small>${index + 1} / ${rows.length}</small>
+    ${tool('chevron-right', 'Next record', () => select(rows[index + 1]), index === rows.length - 1 || dirty || stale || task.busy)}
+  </div>`;
   useEffect(() => {
     function shortcut(e) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -418,7 +491,7 @@ function Editor({ base, table, cols, pk, tables, selected, close, refresh, actio
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   });
-  return html`<${Dialog} name=${create ? 'New row' : writable ? 'Edit row' : 'Row details'} close=${created.current ? refresh : close} dirty=${dirty} busy=${task.busy}
+  return html`<${Dialog} name=${create ? 'New row' : writable ? 'Edit row' : 'Row details'} tools=${navigation} close=${created.current ? refresh : close} dirty=${dirty} busy=${task.busy}
     actions=${html`${issue(task.error && (created.current ? 'Row created. File update failed. ' : '') + task.error)}
       <fieldset class="flex wrap grow" disabled=${task.busy}>
         ${actions}<span class="grow"/>
@@ -428,12 +501,12 @@ function Editor({ base, table, cols, pk, tables, selected, close, refresh, actio
           ${task.busy ? 'Saving…' : created.current ? 'Retry files' : create ? 'Create row' : 'Save changes'}</button>`
         }
       </fieldset>`}>
-    <div class="between"><strong class="cut">${table.name}</strong>
+    <div class="between editor-tabs"><strong class="flex cut">${icon('table-2', 16)}<span class="cut">${table.name}</span></strong>
       ${selected && html`<${Tabs} options=${{ fields: 'Fields', json: 'JSON' }} value=${view} change=${setView}/>`}</div>
     ${stale && issue('This row changed or left the current results. Reopen it before saving.')}
     ${
       view === 'fields'
-        ? html`<fieldset class="stack" disabled=${task.busy}>${cols.map(field)}</fieldset>`
+        ? html`<fieldset class="stack" disabled=${task.busy}>${fields.map(field)}</fieldset>`
         : html`<pre>${pretty(selected)}</pre><small>Saved values only</small>`
     }
   <//>`;
@@ -477,7 +550,29 @@ function Media({ privateFiles, tables }) {
         <strong class="cut">${fileDisplayName(f)}</strong><small>${fmtBytes(f.diskSize || f.refSize)} · ${f.orphaned ? 'Orphaned' : f.tableName}</small>
       </button>`,
     )}</div>
-    ${!result.data.rows?.length && empty('No files found')}
+    ${
+      !result.data.rows?.length &&
+      empty(
+        q
+          ? 'No matching files'
+          : mode === 'orphans'
+            ? 'No orphaned files'
+            : 'Files attached to records will appear here.',
+        'images',
+        q
+          ? html`<button onClick=${() => {
+              search('');
+              apply('');
+              go(1);
+            }}>Clear search</button>`
+          : mode === 'orphans'
+            ? html`<button onClick=${() => {
+                filter('all');
+                go(1);
+              }}>View all files</button>`
+            : html`<a href="#_/tables" class="button">Browse tables${icon('arrow-right')}</a>`,
+      )
+    }
     <${Pager} data=${result.data} page=${page} change=${go}/>
   `
   }

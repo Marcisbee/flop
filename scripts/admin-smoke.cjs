@@ -17,6 +17,7 @@ async function check(browser) {
       title: { type: 'string' },
       published: { type: 'boolean' },
       createdAt: { type: 'timestamp' },
+      previous: { type: 'ref', refTable: 'posts', refField: 'id' },
     },
   };
   const archived = {
@@ -27,10 +28,10 @@ async function check(browser) {
   };
   const row = { id: 'post-1', title: 'First post', published: false, createdAt: Date.UTC(2026, 0, 1) };
   const rows = Array.from({ length: table.rowCount }, (_, i) =>
-    i ? { ...row, id: 'post-' + (i + 1), title: 'Post ' + (i + 1) } : row,
+    i ? { ...row, id: 'post-' + (i + 1), title: 'Post ' + (i + 1), previous: 'post-' + i } : row,
   );
   const writes = [];
-  let features = 'tables,archive,write';
+  let features = 'tables,archive,write,settings';
   const base = 'https://flop.test/_';
   const content = fs.readFileSync('internal/server/admin.html', 'utf8');
   await page.addInitScript(() => localStorage.setItem('flop_admin_token', 'test'));
@@ -51,6 +52,9 @@ async function check(browser) {
     const limit = Number(params.get('limit')) || rows.length;
     const result = {
       '/tables': { tables: [table] },
+      '/mail/settings': {
+        settings: { templates: { verification: { subject: 'Hello', body: 'Open link' } } },
+      },
       '/archive/tables': { tables: [archived] },
       '/tables/posts/rows': {
         rows: rows.slice(offset, offset + limit),
@@ -83,8 +87,32 @@ async function check(browser) {
   await button('Next page').click();
   await button('Post 11').waitFor();
   await page.getByLabel('Rows per page').selectOption('25');
+  await post.waitFor();
+  await button('Add to favorites · posts').click();
+  await button('Switch table').click();
+  await page.getByLabel('Find a table').fill('pos');
+  await page.locator('dialog').getByRole('link', { name: /posts/ }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  await button('Columns').click();
+  await button('Show published first').click();
+  await page.getByRole('checkbox', { name: 'createdAt' }).uncheck();
+  await button('Apply layout').click();
+  await page.reload();
+  await button('Remove from favorites · posts').waitFor();
+  await page.locator('tbody button').first().waitFor();
+  assert.equal(await page.locator('tbody button').first().textContent(), 'false');
+  assert.equal(await page.locator('thead th').count(), 5);
+  await button('Columns').click();
+  await button('Reset').click();
+  await button('Apply layout').click();
+  await button('Remove from favorites · posts').click();
   await post.click();
+  await button('Next record').click();
+  assert.equal(await page.getByLabel('title', { exact: true }).inputValue(), 'Post 2');
+  await button('Previous record').click();
   await page.getByLabel('title', { exact: true }).fill('Second post');
+  assert.ok(await button('Next record').isDisabled());
   await button('Close').click();
   await button('Cancel').click();
   await button('Save changes').click();
@@ -98,6 +126,21 @@ async function check(browser) {
   await button('Restore').click();
   await page.getByText('Row restored').waitFor();
   assert.deepEqual(writes.shift(), ['POST', '/archive/tables/posts/rows/archive-7/restore', null]);
+
+  await page.goto(base + '#_mail');
+  await button('Templates').click();
+  const subject = page.getByLabel('Subject', { exact: true });
+  const body = page.getByLabel('HTML body', { exact: true });
+  await subject.press('End');
+  await button('{{.Email}}').click();
+  await body.selectText();
+  await body.focus();
+  await button('{{.URL}}').click();
+  assert.equal(await subject.inputValue(), 'Hello{{.Email}}');
+  assert.equal(await body.inputValue(), '{{.URL}}');
+  await button('Reset').click();
+  assert.equal(await subject.inputValue(), 'Hello');
+  assert.deepEqual(writes, []);
 
   features = 'tables';
   await page.reload();
@@ -115,6 +158,10 @@ async function check(browser) {
   await post.click();
   await page.getByText('Row details').waitFor();
   assert.equal(await button('Save changes').count(), 0);
+  await button('Close').click();
+  await page.getByRole('link', { name: 'post-1', exact: true }).click();
+  await page.getByText('id="post-1"', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
   assert.deepEqual(errors, []);
 }
 

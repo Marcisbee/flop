@@ -43,9 +43,11 @@ function Artwork({ kind }) {
 }
 
 function Distribution({ tables }) {
+  const [active, highlight] = useState(null);
   const total = sumRows(tables);
   const items = tables.filter((t) => t.rowCount).sort((a, b) => b.rowCount - a.rowCount);
   if (items.length > 5) items.push({ name: 'Other', other: true, rowCount: sumRows(items.splice(4)) });
+  const focus = items[active];
   let offset = 0;
   return html`<section class="card pad distribution">
     <h2>Row distribution</h2>
@@ -59,15 +61,20 @@ function Distribution({ tables }) {
             offset += size;
             const span = items.length > 1 ? size - Math.min(0.6, size * 0.12) : size;
             return html`<circle cx="60" cy="60" r="50" stroke=${palette[i]} pathLength="100"
+              opacity=${focus && active !== i ? 0.3 : 1}
+              onPointerEnter=${() => highlight(i)} onPointerLeave=${() => highlight(null)}
               stroke-dasharray=${span + ' ' + (100 - span)} stroke-dashoffset=${-start}/>`;
           })}
         </svg>
-        <div><strong>${fmtCount(total)}</strong><small>Rows</small></div>
+        <div><strong>${fmtCount(focus?.rowCount ?? total)}</strong><small class="cut">${focus?.name || 'Rows'}</small></div>
       </div>
       <div class="legend">${items.map(
         (t, i) => html`
-        <a href=${'#' + (t.other ? '_/tables' : tableURL(t.name))} title=${t.name + ' · ' + fmtCount(t.rowCount)}>
+        <a href=${'#' + (t.other ? '_/tables' : tableURL(t.name))} title=${t.name + ' · ' + fmtCount(t.rowCount)}
+          onPointerEnter=${() => highlight(i)} onPointerLeave=${() => highlight(null)}
+          onFocus=${() => highlight(i)} onBlur=${() => highlight(null)}>
           <i style=${{ background: palette[i] }}/><span class="grow cut">${t.name}</span>
+          <span class="muted">${fmtCount(t.rowCount)}</span>
           <strong>${+((100 * t.rowCount) / total).toFixed(1)}%</strong>
         </a>`,
       )}${!total && 'No rows yet'}</div>
@@ -75,7 +82,7 @@ function Distribution({ tables }) {
   </section>`;
 }
 
-function Overview({ tables, archives, archive, media, has, reload }) {
+function Overview({ tables, archives, archive, media, has, reload, favorites, toggle }) {
   const [range, setRange] = useState('24h');
   const metrics = useData(has('analytics') ? '/analytics/timeseries?window=' + range : null, 30000);
   const stats = [
@@ -95,7 +102,7 @@ function Overview({ tables, archives, archive, media, has, reload }) {
     <div class="stats">${stats.map(
       (s, i) =>
         s &&
-        html`<a href=${'#' + s[2]} class="card stat">
+        html`<a href=${'#' + s[2]} class="card stat" style=${{ '--hue': palette[i] }}>
       <div><span>${s[0]}</span><strong title=${fmtCount(s[1])}>${s[1] == null ? '—' : fmtCount(s[1])}</strong></div><${Artwork} kind=${i}/>
     </a>`,
     )}</div>
@@ -103,14 +110,15 @@ function Overview({ tables, archives, archive, media, has, reload }) {
       ${has('analytics') && html`<${Activity} result=${metrics} range=${range}/>`}
       <${Distribution} tables=${tables}/>
     </div>
-    <${Directory} tables=${tables} compact/>
+    <${Directory} ...${{ tables, favorites, toggle }} compact/>
   `;
 }
 
-function Directory({ tables, archived = false, compact = false }) {
+function Directory({ tables, archived = false, compact = false, favorites, toggle }) {
   const [query, search] = useState('');
   const [order, sort] = useState(compact || archived ? 'rows' : 'name');
   const [reverse, flip] = useState(false);
+  const largest = tables.reduce((n, t) => Math.max(n, t.rowCount), 1);
   const rows = tables
     .filter((t) => t.name.toLowerCase().includes(query.toLowerCase()))
     .sort(
@@ -126,16 +134,21 @@ function Directory({ tables, archived = false, compact = false }) {
   }
   return html`
     ${!compact && html`<${Heading} name=${archived ? 'Archive' : 'Tables'}><${Search} hint="Find a table" value=${query} change=${search}/><//>`}
-    <section class="card directory">
+    <section class=${'card directory' + (archived ? '' : ' with-favorites')}>
       ${compact && html`<div class="between section-head"><h2>Tables</h2><a class="link flex" href="#_/tables">View all ${icon('arrow-right', 15)}</a></div>`}
       <div class="directory-row labels">${sorter('name', 'Table name')}<span>Type</span><span class="desktop">Columns</span>${sorter('rows', 'Rows')}</div>
       ${rows.slice(0, compact ? 6 : undefined).map(
-        (t) => html`<a class="directory-row" href=${'#' + tableURL(t.name, archived)}>
-        <strong class="flex cut">${icon(archived ? 'archive' : 'table-2', 17)}<span class="cut">${t.name}</span></strong>
+        (t) => html`<div class="directory-entry">
+        <a class="directory-row" href=${'#' + tableURL(t.name, archived)}>
+        <strong class="flex cut">${icon(archived ? 'archive' : t.materialized ? 'layers' : 'table-2', 17)}<span class="cut">${t.name}</span></strong>
         <span><span class="tag ${t.materialized ? 'purple' : ''}">${archived ? 'Archive' : t.materialized ? 'Materialized' : t.readOnly ? 'Read only' : t.name.startsWith('_') ? 'System' : 'Standard'}</span></span>
         <span class="desktop">${Object.keys(t.schema || {}).length}</span>
-        <span>${fmtCount(t.rowCount)}</span>${icon('chevron-right')}
-      </a>`,
+        <span class="row-size">${fmtCount(t.rowCount)}
+          <span aria-hidden="true"><i style=${{ width: (100 * t.rowCount) / largest + '%' }}/></span>
+        </span>${icon('chevron-right')}
+      </a>
+      ${!archived && html`<${Favorite} name=${t.name} ...${{ favorites, toggle }}/>`}
+      </div>`,
       )}
       ${!rows.length && empty(query ? 'No matching tables' : 'No tables available')}
     </section>`;

@@ -13,7 +13,37 @@ function waiting({ error, reload }) {
     ? html`<div class="blank">${issue(error)}<button onClick=${reload}>Try again</button></div>`
     : html`<div class="blank" role="status">Loading…</div>`;
 }
-const empty = (label) => html`<div class="blank">${icon('inbox', 28)}${label}</div>`;
+const empty = (label, glyph = 'inbox', action) =>
+  html`<div class="blank"><span class="blank-icon">${icon(glyph, 21)}</span>${label}${action}</div>`;
+
+// Only layout preferences belong here. Never store record data or queries.
+function usePreference(key, fallback) {
+  const [value, set] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(key)) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  });
+  return [
+    value,
+    (next) => {
+      set(next);
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        notify('Layout updated for this visit only');
+      }
+    },
+  ];
+}
+
+function Favorite({ name, favorites, toggle }) {
+  const active = favorites.includes(name);
+  const label = (active ? 'Remove from favorites' : 'Add to favorites') + ' · ' + name;
+  return html`<button class="tool favorite" title=${label} aria-label=${label}
+    aria-pressed=${active} onClick=${() => toggle(name)}>${icon('star', 17)}</button>`;
+}
 
 function Heading({ name, children }) {
   return html`<div class="heading"><h1>${name}</h1><div class="flex wrap">${children}</div></div>`;
@@ -26,9 +56,9 @@ function Tabs({ options, value, change }) {
   )}</div>`;
 }
 
-function Search({ value, change, hint = 'Search', submit }) {
+function Search({ value, change, hint = 'Search', submit, focus = false }) {
   return html`<div class="search">${icon('search')}
-    <input type="search" value=${value} aria-label=${hint} placeholder=${hint}
+    <input type="search" value=${value} aria-label=${hint} placeholder=${hint} data-focus=${focus || undefined}
       onInput=${(e) => change(e.target.value)}
       onKeyDown=${(e) => {
         if (submit && e.key === 'Enter') submit();
@@ -38,15 +68,19 @@ function Search({ value, change, hint = 'Search', submit }) {
 }
 
 function Pager({ data, page, change, limit, resize }) {
+  if (page === 1 && data.total === 0) return null;
   const max = data.pages || 1;
   return html`<div class="pager between">
-    <span>${fmtCount(data.total)} ${data.total === 1 ? 'result' : 'results'}</span>
-    ${resize && html`<select aria-label="Rows per page" value=${limit} onChange=${(e) => {
-      resize(+e.target.value);
-      change(1);
-    }}>
+    <span>${counted(data.total, 'result')}</span>
+    ${
+      resize &&
+      html`<select aria-label="Rows per page" value=${limit} onChange=${(e) => {
+        resize(+e.target.value);
+        change(1);
+      }}>
       ${[10, 25, 50, 100].map((n) => html`<option value=${n}>${n} rows</option>`)}
-    </select>`}
+    </select>`
+    }
     <div class="flex">${tool('chevron-left', 'Previous page', () => change(page - 1), page <= 1)}
       ${page} / ${fmtCount(max)}
       ${tool('chevron-right', 'Next page', () => change(page + 1), page >= max)}
@@ -71,7 +105,7 @@ function useDirty(dirty) {
   }, [dirty]);
 }
 
-function Dialog({ name, close, children, actions, variant = 'drawer', dirty = false, busy = false }) {
+function Dialog({ name, close, children, actions, tools, variant = 'drawer', dirty = false, busy = false }) {
   const ref = useRef();
   const [discard, ask] = useState(false);
   useDirty(dirty);
@@ -93,7 +127,7 @@ function Dialog({ name, close, children, actions, variant = 'drawer', dirty = fa
       dismiss();
     }}>
     <div class="sheet">
-      <div class="between sheet-head"><h2>${name}</h2>${tool('x', 'Close', dismiss, busy)}</div>
+      <div class="between sheet-head"><h2 class="grow">${name}</h2>${tools}${tool('x', 'Close', dismiss, busy)}</div>
       <div class="sheet-body stack">${children}</div>
       ${actions && html`<div class="sheet-foot flex wrap">${actions}</div>`}
     </div>
@@ -110,8 +144,9 @@ function Confirm({ name, children, action, close, accept, safe = false }) {
   <//>`;
 }
 
-function Field({ label, value, change, options, type = 'text', hint, ...attrs }) {
+function Field({ label, value, change, options, type = 'text', hint, inputRef, ...attrs }) {
   const props = {
+    ref: inputRef,
     'aria-label': typeof label === 'string' ? label : undefined,
     value: value ?? '',
     onInput: (e) => change(e.target.value),

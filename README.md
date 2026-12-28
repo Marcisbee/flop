@@ -31,11 +31,16 @@ the setup link printed by the demo to create a superadmin. Press **Ctrl+K**
 or **⌘K** to jump to a table or page. On phones, use the search icon.
 
 - [Overview](docs/admin/overview.png) shows live row counts and request activity when supported.
-- In the [desktop grid](docs/admin/records.png), the first field stays visible as you scroll across columns. Change the number of rows per page next to the page controls.
-- [Tables on mobile](docs/admin/mobile-rows.png) show a few fields per record. Tap a row to see all fields, inspect saved JSON or edit it. Use **Columns** to change the visible fields.
+- Star a table to add it to the sidebar. Select the table heading to switch tables.
+- In the [desktop grid](docs/admin/records.png), the first field stays visible as you scroll across columns.
+  Follow linked IDs to find the related record. Use the arrows in the editor to review adjacent records on the current page.
+- In **Columns**, hide or reorder fields and preview the first three visible fields shown
+  in [mobile summaries](docs/admin/mobile-rows.png). Tap a row to see all fields, inspect saved JSON or edit it.
+  Favorites and column layouts are saved in this browser for this site.
 - Search text fields or use **Filter** to build an expression such as
   `published=true && title~"Flop"`. Press **Ctrl+S** or **⌘S** in the editor to save.
 - Archive a record to keep it recoverable. Delete removes it permanently.
+- In **Mail → Templates**, select a position in the subject or HTML body and pick a variable to insert it.
 
 Screenshots use sample data. The embedded panel loads all assets locally.
 The default admin file uploader accepts multipart requests up to 32 MiB,

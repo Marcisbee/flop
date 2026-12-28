@@ -174,6 +174,7 @@ unresolved baseline/environment blocker instead of claiming qualification.
 After `go generate ./...`, run `node scripts/admin-smoke.cjs` with
 Playwright and its Chromium browser available. Set `CHROMIUM_PATH` to use
 an existing Chromium installation. The script intercepts all requests and
-uses fixture data. It checks mobile navigation, draft protection, partial
-updates, restore IDs, read-only providers and page widths. For integration
+uses fixture data. It checks mobile navigation, favorites, column layout persistence,
+record navigation, reference links, mail template insertion, draft protection,
+partial updates, restore IDs, read-only providers and page widths. For integration
 testing, also exercise the blog demo with disposable data as described above.

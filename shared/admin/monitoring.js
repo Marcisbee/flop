@@ -35,7 +35,26 @@ function Plot({ points, range, metric }) {
     const mid = (x(i) + x(i + 1)) / 2;
     path += ' C' + [mid, y(buckets[i]), mid, y(b), x(i + 1), y(b)].join(' ');
   });
-  const point = buckets[index];
+  const last = buckets.length - 1;
+  const current = Math.min(index ?? last, last);
+  const point = buckets[current];
+  const volume = counted(point.count, 'request') + ' · ' + fmtMs(point.avg);
+  const errors = counted(point.errors, 'error');
+  function navigate(e) {
+    const next = {
+      ArrowLeft: current - 1,
+      ArrowDown: current - 1,
+      ArrowRight: current + 1,
+      ArrowUp: current + 1,
+      Home: 0,
+      End: last,
+    }[e.key];
+    if (typeof next === 'number') {
+      e.preventDefault();
+      focus(Math.max(0, Math.min(last, next)));
+    }
+    if (e.key === 'Escape') focus(null);
+  }
   const stamp = (ts) =>
     new Date(ts).toLocaleString(
       'en-GB',
@@ -43,9 +62,17 @@ function Plot({ points, range, metric }) {
     );
   function hover(e) {
     const rect = e.currentTarget.getBoundingClientRect();
-    focus(Math.round(((buckets.length - 1) * (e.clientX - rect.left)) / rect.width));
+    focus(Math.max(0, Math.min(last, Math.round((last * (e.clientX - rect.left)) / rect.width))));
   }
-  return html`<div class="plot" onPointerMove=${hover} onPointerDown=${hover} onPointerLeave=${() => focus(null)}>
+  return html`<div class="plot" tabindex="0" role="slider" aria-label="Request activity by time"
+    aria-valuemin="0" aria-valuemax=${last} aria-valuenow=${current}
+    aria-valuetext=${when(point.ts) + ', ' + volume + ', ' + errors}
+    onFocus=${() => {
+      if (index == null) focus(last);
+    }} onBlur=${() => focus(null)} onKeyDown=${navigate}
+    onPointerMove=${hover} onPointerDown=${hover} onPointerLeave=${(e) => {
+      if (e.pointerType === 'mouse') focus(null);
+    }}>
     ${[0, 1, 2, 3, 4].map((n) => html`<div class="tick" style=${{ top: 25 * n + '%' }}><span>${(max * (1 - n / 4)).toLocaleString('en', { notation: 'compact', maximumSignificantDigits: 3 })}</span></div>`)}
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label=${metric === 'avg' ? 'Average latency in milliseconds' : 'Requests per interval'}>
       <defs><linearGradient id="wash" x1="0" y1="0" x2="0" y2="1">
@@ -56,10 +83,10 @@ function Plot({ points, range, metric }) {
     </svg>
     <div class="axis between">${[0, 1, 2, 3, 4, 5, 6].map((i) => html`<span>${stamp(buckets[Math.round((i * (buckets.length - 1)) / 6)].ts)}</span>`)}</div>
     ${
-      point &&
-      html`<div class="marker" style=${{ left: x(index) + '%' }}>
-      <i style=${{ top: y(point) + '%' }}/><div style=${x(index) > 50 ? { right: '8px' } : { left: '8px' }}>
-        ${when(point.ts)}<br/>${fmtCount(point.count)} requests · ${fmtMs(point.avg)}<br/>${point.errors} errors
+      index != null &&
+      html`<div class="marker" style=${{ left: x(current) + '%' }}>
+      <i style=${{ top: y(point) + '%' }}/><div style=${x(current) > 50 ? { right: '8px' } : { left: '8px' }}>
+        ${when(point.ts)}<br/>${volume}<br/>${errors}
       </div></div>`
     }
   </div>`;
@@ -143,7 +170,8 @@ function Analytics({ performance }) {
         ${(logs.data.rows || []).map(
           (r) => html`<button class="list-item" onClick=${() => inspect(r)}>
           <div class="grow cut">${r.routeType}/${r.routeName}<small>${when(r.ts)}</small></div>
-          <span class="tag">${r.status}</span><span class=${performance && r.durationMs >= slow ? 'error' : ''}>${fmtMs(r.durationMs)}</span>${icon('chevron-right')}
+          <span class=${'tag ' + (r.status === 'error' ? 'negative' : r.status === 'success' ? 'positive' : '')}>${r.status}</span>
+          <span class=${performance && r.durationMs >= slow ? 'error' : ''}>${fmtMs(r.durationMs)}</span>${icon('chevron-right')}
         </button>`,
         )}
         ${!logs.data.rows?.length && empty('No matching requests')}
@@ -193,7 +221,7 @@ function Indexes() {
     ${!tables.length && empty('No matching indexes')}
     ${tables.map(
       (t) => html`<section class="card">
-      <div class="section-head"><h2>${t.table}</h2>${fmtCount(t.rows)} rows</div>
+      <div class="section-head"><h2>${t.table}</h2>${counted(t.rows, 'row')}</div>
       ${[
         {
           name: t.primaryKeyField,

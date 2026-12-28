@@ -31,12 +31,15 @@ function navigation(has) {
 }
 const tableURL = (name, archive = false) => (archive ? '_archive/' : '_/table/') + enc(name);
 
-function Sidebar({ groups, section, dismiss }) {
+function Sidebar({ groups, section, dismiss, favorites, name }) {
+  const current = section === '_/tables' && favorites.includes(name) ? tableURL(name) : section;
+  const links = [...groups];
+  if (favorites.length) links.splice(1, 0, ['Favorites', favorites.map((k) => [tableURL(k), k, 'table-2'])]);
   return html`<aside class="sidebar">
     <div class="brand"><a href="#" onClick=${dismiss}>
       <span class="flex" dangerouslySetInnerHTML=${{ __html: document.querySelector('#logo').innerHTML }}/>
       Flop</a><span class="tag">Admin</span>${dismiss && tool('x', 'Close menu', dismiss)}</div>
-    <nav>${groups.map(
+    <nav>${links.map(
       ([label, links]) => html`<div class="nav-group">
       <div class="eyebrow">${label}</div>
       ${links.map(
@@ -44,8 +47,8 @@ function Sidebar({ groups, section, dismiss }) {
           url,
           name,
           glyph,
-        ]) => html`<a href=${'#' + url} onClick=${dismiss} aria-current=${section === url ? 'page' : null}>
-        ${icon(glyph, 19)}${name}</a>`,
+        ]) => html`<a href=${'#' + url} onClick=${dismiss} aria-current=${current === url ? 'page' : null}>
+        ${icon(glyph, 18)}<span class="cut" title=${name}>${name}</span></a>`,
       )}
     </div>`,
     )}</nav>
@@ -61,39 +64,71 @@ function Sidebar({ groups, section, dismiss }) {
   </aside>`;
 }
 
-function QuickFind({ groups, tables, archives, close }) {
+function QuickFind({ groups, tables, archives, close, mode, favorites }) {
+  const switching = mode === 'tables' || mode === 'archives';
+  const archive = mode === 'archives';
   const [query, set] = useState('');
   const [selected, pick] = useState(0);
   const links = [
-    ...groups.flatMap(([, links]) => links),
-    ...tables.map((t) => [tableURL(t.name), t.name, 'table-2', 'Table']),
-    ...archives.filter((t) => t.rowCount).map((t) => [tableURL(t.name, true), t.name, 'archive', 'Archive']),
-  ].filter(([, name, , label]) => (name + ' ' + (label || '')).toLowerCase().includes(query.toLowerCase()));
+    ...(switching ? [] : groups.flatMap(([, links]) => links)),
+    ...(archive
+      ? []
+      : tables
+          .map((t) => [
+            tableURL(t.name),
+            t.name,
+            favorites.includes(t.name) ? 'star' : 'table-2',
+            switching ? counted(t.rowCount, 'row') : 'Table',
+          ])
+          .sort((a, b) => Number(b[2] === 'star') - Number(a[2] === 'star'))),
+    ...(mode === 'tables'
+      ? []
+      : archives
+          .filter((t) => archive || t.rowCount)
+          .map((t) => [
+            tableURL(t.name, true),
+            t.name,
+            'archive',
+            archive ? counted(t.rowCount, 'row') : 'Archive',
+          ])),
+  ].filter(([, name, , label]) =>
+    (name + ' ' + (label || '')).toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const active = Math.min(selected, links.length - 1);
   function keys(e) {
-    if (e.key === 'Enter' && links[selected]) {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') {
       e.preventDefault();
-      location.hash = links[selected][0];
+      close();
+      return;
+    }
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT' && links[active]) {
+      e.preventDefault();
+      location.hash = links[active][0];
       close();
     }
     if (['ArrowDown', 'ArrowUp'].includes(e.key) && links.length) {
       e.preventDefault();
-      const next = (selected + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length;
+      const next = (active + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length;
       pick(next);
       e.currentTarget.querySelectorAll('a')[next].scrollIntoView({ block: 'nearest' });
     }
   }
-  return html`<${Dialog} variant="popup" name="Quick find" close=${close}>
+  return html`<${Dialog} variant="popup" name=${switching ? 'Switch table' : 'Quick find'} close=${close}>
     <div class="stack" onKeyDown=${keys}>
-      <input data-focus placeholder="Find tables or pages…" value=${query} onInput=${(e) => {
-        set(e.target.value);
+      <${Search} focus hint=${switching ? 'Find a table' : 'Find tables or pages…'} value=${query} change=${(
+        value,
+      ) => {
+        set(value);
         pick(0);
       }}/>
-      <div class="quick">${links.map(
+      <div class="quick finder-results">${links.map(
         ([url, name, glyph, label], i) => html`
-        <a class=${selected === i ? 'active' : ''} href=${'#' + url} onClick=${close}>${icon(glyph)}<span class="grow cut">${name}</span><small>${label}</small></a>`,
+        <a class=${active === i ? 'active' : ''} href=${'#' + url} onClick=${close}>${icon(glyph)}<span class="grow cut">${name}</span><small>${label}</small></a>`,
       )}
         ${!links.length && empty('No matches')}
       </div>
+      <div class="desktop key-guide"><kbd>↑</kbd><kbd>↓</kbd> Navigate <kbd>Enter</kbd> Open <kbd>Esc</kbd> Close</div>
     </div>
   <//>`;
 }
@@ -103,6 +138,7 @@ function App() {
   const [menu, show] = useState(false);
   const [hidden, hide] = useState(false);
   const [quick, find] = useState(false);
+  const [saved, save] = usePreference('flop_admin_favorites', []);
   const [dark, theme] = useState(() =>
     localStorage.flop_theme
       ? localStorage.flop_theme === 'dark'
@@ -151,6 +187,11 @@ function App() {
   }, []);
   if (!catalog.data) return waiting(catalog);
   const tables = catalog.data.tables || [];
+  const available = new Set(tables.map((t) => t.name));
+  const favorites = Array.isArray(saved) ? saved.filter((k) => available.has(k)) : [];
+  function toggle(k) {
+    save(favorites.includes(k) ? favorites.filter((v) => v !== k) : [...favorites, k]);
+  }
   const archives = archive.data?.tables || [];
   const groups = navigation(has);
   const [head, tail] = route.split('/');
@@ -171,14 +212,15 @@ function App() {
   }
   const label = groups.flatMap(([, links]) => links).find(([url]) => url === section)?.[1];
   function page() {
-    if (section === '') return html`<${Overview} ...${{ tables, archives, archive, media, has, reload }}/>`;
+    if (section === '')
+      return html`<${Overview} ...${{ tables, archives, archive, media, has, reload, favorites, toggle }}/>`;
     if (section === '_/tables' || archived) {
       if (archived && !archive.data) return waiting(archive);
       const list = archived ? archives : tables;
-      if (!name) return html`<${Directory} tables=${list} archived=${archived}/>`;
+      if (!name) return html`<${Directory} tables=${list} ...${{ archived, favorites, toggle }}/>`;
       const table = list.find((t) => t.name === name);
       if (table)
-        return html`<${Rows} rowID=${route.split('/')[3]} ...${{ table, archived, tables, has, changes, reload }}/>`;
+        return html`<${Rows} rowID=${route.split('/')[3]} ...${{ table, archived, tables, has, changes, reload, favorites, toggle, find }}/>`;
     }
     if (section === '_media') return html`<${Media} tables=${tables} privateFiles=${has('files')}/>`;
     if (section === '_observe') return html`<${Indexes}/>`;
@@ -190,11 +232,11 @@ function App() {
     return empty('Page or table unavailable');
   }
   return html`<div class=${'shell' + (hidden ? ' collapsed' : '')}>
-    <${Sidebar} ...${{ groups, section }}/>
+    <${Sidebar} ...${{ groups, section, name, favorites }}/>
     ${
       menu &&
       html`<${Dialog} variant="menu" name="Navigation" close=${() => show(false)}>
-      <${Sidebar} ...${{ groups, section }} dismiss=${() => show(false)}/><//>`
+      <${Sidebar} ...${{ groups, section, name, favorites }} dismiss=${() => show(false)}/><//>`
     }
     <div class="workspace">
       <header class="between">
@@ -206,7 +248,7 @@ function App() {
           ${name && html`${icon('chevron-right', 14)}<strong class="cut">${name}</strong>`}
         </div>
         <div class="flex">
-          <button class="finder" aria-label="Quick find" onClick=${() => find(true)}>${icon('search')}<span>Search…</span><kbd>⌘ K</kbd></button>
+          <button class="finder" aria-label="Quick find" onClick=${() => find(true)}>${icon('search')}<span>Quick find</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>
           ${status && html`<span class=${'status ' + status} role="status">${status}</span>`}
           <span class="divider"></span>
           ${tool(dark ? 'sun' : 'moon', 'Toggle theme', () => {
@@ -219,7 +261,7 @@ function App() {
         ${catalog.error && html`<button onClick=${catalog.reload}>Table refresh failed · Retry</button>`}
         ${page()} </div></main>
     </div>
-    ${quick && html`<${QuickFind} ...${{ groups, tables, archives }} close=${() => find(false)}/>`}
+    ${quick && html`<${QuickFind} ...${{ groups, tables, archives, favorites }} mode=${quick} close=${() => find(false)}/>`}
     <${Toast}/>
   </div>`;
 }

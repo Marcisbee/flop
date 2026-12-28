@@ -2,6 +2,10 @@ function fmtCount(n) {
   return (Number(n) || 0).toLocaleString();
 }
 
+function counted(n, noun) {
+  return fmtCount(n) + ' ' + noun + (n === 1 ? '' : 's');
+}
+
 function fmtMs(n) {
   const v = Number(n) || 0;
   if (v >= 1000) return (v / 1000).toFixed(2) + 's';

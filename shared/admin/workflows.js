@@ -1,3 +1,11 @@
+const runColors = {
+  awaiting_approval: 'review',
+  pending: 'purple',
+  running: 'purple',
+  error: 'negative',
+  completed: 'positive',
+};
+
 function Workflows({ tables, start }) {
   const [tab, choose] = useState(start === 'moderation' ? 'templates' : 'runs');
   const [page, go] = useState(1);
@@ -62,18 +70,38 @@ function Workflows({ tables, start }) {
         !history.data
           ? waiting(history)
           : html`
-        ${!history.data.runs?.length && empty('No workflow runs found')}
+        ${
+          !history.data.runs?.length &&
+          empty(
+            status ? 'No matching runs' : 'No workflow runs yet',
+            'workflow',
+            status
+              ? html`<button onClick=${() => {
+                  filter('');
+                  go(1);
+                }}>Clear status filter</button>`
+              : html`<button onClick=${() => choose(workflows.length ? 'flows' : 'templates')}>${workflows.length ? 'View workflows' : 'Explore templates'}${icon('arrow-right')}</button>`,
+          )
+        }
         ${history.data.runs?.map(
           (r) => html`<button class="list-item" onClick=${() => inspect(r)}>
           <div class="grow">${r.workflowName}<small>${r.trigger} · ${when(r.createdAtUnixMilli)}</small></div>
-          <span class=${'tag ' + (r.status === 'awaiting_approval' ? 'purple' : '')}>${title(r.status)}</span>${icon('chevron-right')}
+          <span class=${'tag ' + (runColors[r.status] || '')}>${title(r.status)}</span>${icon('chevron-right')}
         </button>`,
         )}
         <${Pager} data=${history.data} page=${page} change=${go}/>
       `
       }</section>`
         : html`<div class="columns">
-      ${!(tab === 'flows' ? workflows : templates)?.length && empty(tab === 'flows' ? 'No workflows yet. Start with a template.' : 'No templates available')}
+      ${
+        !(tab === 'flows' ? workflows : templates)?.length &&
+        empty(
+          tab === 'flows' ? 'No workflows yet' : 'No templates available',
+          'workflow',
+          tab === 'flows' &&
+            html`<button onClick=${() => choose('templates')}>Explore templates${icon('arrow-right')}</button>`,
+        )
+      }
       ${(tab === 'flows' ? workflows : templates)?.map((item) => {
         const w = item.workflow || item;
         return html`<section class="card pad stack">

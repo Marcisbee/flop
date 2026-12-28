@@ -1,20 +1,20 @@
 :root {
   color-scheme: light;
-  --bg: #f7f8fb;
+  --bg: #f5f6fb;
   --surface: #fff;
-  --soft: #f6f7fa;
-  --line: #e4e6ed;
-  --border: #dcdfe8;
-  --ink: #191a2d;
-  --text: #424659;
-  --muted: #707589;
-  --tint: #f0edff;
-  --accent: #6848e7;
-  --success: #09835e;
+  --soft: #f5f6fa;
+  --line: #e3e5ee;
+  --border: #d8dbe8;
+  --ink: #17192e;
+  --text: #414560;
+  --muted: #656b83;
+  --tint: #efedff;
+  --accent: #6045dc;
+  --success: #087352;
   --green: #e3f8f0;
   --red: #c12d44;
   --pink: #fff1f4;
-  --shadow: 0 2px 4px #1a1d3504, 0 1px 2px #1a1d3504;
+  --shadow: 0 1px 2px #171b380a, 0 3px 8px #22244a03;
   font:
     14px/1.5 Inter,
     system-ui,
@@ -102,6 +102,7 @@ button,
 button:hover,
 .button:hover {
   background: var(--soft);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
   color: var(--ink);
 }
 button:disabled,
@@ -112,12 +113,16 @@ fieldset:disabled,
 }
 .primary,
 .danger {
-  background: #6a4bea;
+  background: linear-gradient(175deg, #7558f3, #603ee2);
+  box-shadow:
+    inset 0 1px #ffffff29,
+    0 2px 4px #4421b31f;
   border-color: #5f40de;
   color: white;
 }
 .primary:hover {
   background: #5738cc;
+  border-color: #5336b6;
   color: white;
 }
 .danger,
@@ -187,8 +192,16 @@ input::placeholder {
 }
 .field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
+}
+input:disabled,
+textarea:disabled,
+select:disabled {
+  background: var(--soft);
+  box-shadow: none;
+  color: var(--muted);
 }
 .field > span,
 summary {

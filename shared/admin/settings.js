@@ -18,6 +18,14 @@ function useDraft(original) {
   return { data, field, update, dirty: pretty(original) !== pretty(data), reset: () => set(original) };
 }
 
+const backupSchedules = {
+  '': 'Off',
+  '0 0 * * *': 'Every day',
+  '0 0 * * 0': 'Every Sunday',
+  '0 0 1 * *': 'Every month',
+  custom: 'Custom cron',
+};
+
 function Backups() {
   const settings = useData('/backups/settings');
   const list = useData('/backups');
@@ -71,21 +79,28 @@ function Backups() {
       !opts
         ? waiting(settings)
         : html`<section class="card pad between wrap">
-      <div><h2>${opts.cron ? 'Automatic backups' : 'Manual backups'}</h2>
-      ${opts.s3?.enabled ? 'S3 · ' + opts.s3.bucket : 'Local storage'} ${opts.cron ? ' · ' + opts.cron + ' · Keep ' + opts.cronMaxKeep : ''}</div>
+      <div class="flex">
+        <span class="badge-icon desktop">${icon('hard-drive-download', 21)}</span>
+        <div><h2>${opts.cron ? 'Automatic backups' : 'Manual backups'}</h2>
+        <small>${opts.s3?.enabled ? 'S3 · ' + opts.s3.bucket : 'Local storage'} ${opts.cron ? ' · ' + (backupSchedules[opts.cron] || opts.cron) + ' · Keep ' + opts.cronMaxKeep : ''}</small></div>
+      </div>
       <button disabled=${busy} onClick=${() => show(true)}>${icon('settings-2')}Schedule & storage</button>
     </section>`
     }
     <section class="card">
-      <div class="section-head"><h2>Backup history</h2>${busy && 'Working…'}${tool('refresh-cw', 'Refresh backups', list.reload, busy)}</div>
+      <div class="section-head">
+        <h2 class="flex">Backup history${items.length > 0 && html`<span class="tag">${fmtCount(items.length)}</span>`}</h2>
+        ${busy ? 'Working…' : items.length > 0 && html`<small class="grow">${fmtBytes(items.reduce((sum, item) => sum + item.size, 0))} total</small>`}
+        ${tool('refresh-cw', 'Refresh backups', list.reload, busy)}
+      </div>
       ${
         !list.data
           ? waiting(list)
           : !items.length
-            ? empty('No backups yet')
+            ? empty('No backups yet', 'hard-drive-download')
             : items.map(
                 ({ key, size, modified }) => html`<div class="list-item wrap backup">
-        <div class="grow">${key}<small>${when(modified)} · ${fmtBytes(size)}</small></div>
+        <div class="grow"><strong>${key}</strong><small>${when(modified)} · ${fmtBytes(size)}</small></div>
         <div class="flex">
           ${tool('download', 'Download', () => task.run(() => download(key)), busy)}
           <button disabled=${busy} onClick=${() => ask({ key, restore: true })}>Restore</button>
@@ -117,13 +132,7 @@ function BackupSettings({ original, close, saved }) {
   const { data, field, dirty, update } = useDraft(original);
   const task = useTask();
   const [tested, mark] = useState(null);
-  const presets = {
-    '': 'Off',
-    '0 0 * * *': 'Every day',
-    '0 0 * * 0': 'Every Sunday',
-    '0 0 1 * *': 'Every month',
-    custom: 'Custom cron',
-  };
+  const presets = backupSchedules;
   const [custom, set] = useState(!Object.hasOwn(presets, data.cron));
   async function save() {
     await api('/backups/settings', 'PUT', { settings: data });
@@ -167,8 +176,32 @@ function Mail() {
     ? html`<${MailForm} original=${result.data.settings} saved=${result.reload} key=${pretty(result.data.settings)}/>`
     : waiting(result);
 }
+function TemplateFields({ template, field, update }) {
+  const subject = useRef();
+  const body = useRef();
+  const [target, select] = useState('body');
+  const path = 'templates.' + template + '.';
+  function insert(text) {
+    const input = (target === 'subject' ? subject : body).current;
+    input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+    update(path + target, input.value);
+    input.focus();
+  }
+  return html`
+    ${field(path + 'subject', 'Subject', 'text', { inputRef: subject, onFocus: () => select('subject') })}
+    <div class="variables flex wrap">
+      <small>Insert into ${target}</small>
+      ${['Email', 'Token', 'URL', 'AppName', 'AppURL'].map((name) => {
+        const variable = '{{.' + name + '}}';
+        return html`<button type="button" onClick=${() => insert(variable)}>${variable}</button>`;
+      })}
+    </div>
+    ${field(path + 'body', 'HTML body', 'textarea', { inputRef: body, onFocus: () => select('body'), rows: 12 })}
+  `;
+}
+
 function MailForm({ original, saved }) {
-  const { data, field, dirty, reset } = useDraft(original);
+  const { data, field, dirty, reset, update } = useDraft(original);
   const [tab, choose] = useState('sender');
   const [template, pick] = useState('verification');
   const [recipient, to] = useState(original.senderAddress || '');
@@ -199,7 +232,13 @@ function MailForm({ original, saved }) {
   <fieldset class="card pad stack" disabled=${task.busy}>
     ${
       tab === 'sender'
-        ? html`<h2>Sender identity</h2><div class="columns">
+        ? html`<h2>Sender identity</h2>
+      <div class="envelope flex">
+        <span class="badge-icon">${icon('mail', 21)}</span>
+        <div class="grow"><strong>${data.senderName || 'From name'}</strong>
+          <small>${data.senderAddress || 'From address'}</small></div>
+      </div>
+      <div class="columns">
       ${field('senderName', 'From name')}${field('senderAddress', 'From address', 'email')}
       ${field('appName', 'App name')}${field('appURL', 'App URL', 'url')}
     </div>`
@@ -220,9 +259,7 @@ function MailForm({ original, saved }) {
           : tab === 'templates'
             ? html`
       <${Field} label="Template" options=${templates} value=${template} change=${pick}/>
-      ${field('templates.' + template + '.subject', 'Subject')}
-      ${field('templates.' + template + '.body', 'HTML body', 'textarea', { rows: 12 })}
-      <small>Available variables · {{.Email}}, {{.Token}}, {{.URL}}, {{.AppName}}, {{.AppURL}}</small>
+      <${TemplateFields} key=${template} ...${{ template, field, update }}/>
     `
             : html`<h2>Test the current settings, including unsaved edits</h2>
       <div class="columns"><${Field} label="Recipient" type="email" value=${recipient} change=${to}/>
