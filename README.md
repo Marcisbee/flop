@@ -31,7 +31,8 @@ the setup link printed by the demo to create a superadmin. Press **Ctrl+K**
 or **⌘K** to jump to a table or page. On phones, use the search icon.
 
 - [Overview](docs/admin/overview.png) shows live row counts and request activity when supported.
-- Star a table to add it to the sidebar. Select the table heading to switch tables.
+- Star a table to add it to the sidebar or [mobile menu](docs/admin/mobile-navigation.png).
+  Select the table heading to switch tables.
 - In the [desktop grid](docs/admin/records.png), the first field stays visible as you scroll across columns.
   Follow linked IDs to find the related record. Use the arrows in the editor to review adjacent records on the current page.
 - In **Columns**, hide or reorder fields and preview the first three visible fields shown

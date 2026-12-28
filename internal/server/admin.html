@@ -454,22 +454,27 @@ h1 {
   }
 }
 .sidebar {
+  width: 208px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  height: 100%;
+  padding: 0 12px;
+}
+:root[data-theme='dark'] .sidebar {
   --ink: #fff;
   --muted: #a6acc7;
   --line: #ffffff19;
   --soft: #ffffff0e;
   --tint: #b7aaff24;
   --accent: #c3b9ff;
-  width: 208px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
   color: #d4d7ed;
   background:
     radial-gradient(ellipse 290px 320px at 0 0, #34315b, transparent), linear-gradient(#1b1d34, #141629);
-  border-right: 1px solid #131528;
-  height: 100%;
-  padding: 0 12px;
+  border-right-color: #131528;
 }
 .collapsed > .sidebar,
 .menu .sheet-head {
@@ -485,7 +490,7 @@ h1 {
   padding: 16px 9px 14px;
   border-bottom: 1px solid var(--line);
 }
-.brand svg {
+:root[data-theme='dark'] .brand svg {
   filter: brightness(1.35);
 }
 .brand a {
@@ -502,6 +507,9 @@ nav {
   overflow: auto;
   flex: 1;
   scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+:root[data-theme='dark'] nav {
   scrollbar-color: #ffffff36 transparent;
 }
 .nav-group {
@@ -538,17 +546,23 @@ nav a:hover,
 a.directory-row:hover {
   background: var(--soft);
 }
+nav a:hover svg {
+  color: var(--ink);
+}
 nav a[aria-current] {
+  color: var(--accent);
+  background: var(--tint);
+  font-weight: 600;
+}
+:root[data-theme='dark'] nav a[aria-current] {
   background: linear-gradient(110deg, #7556ed, #6243dc);
   box-shadow:
     inset 0 1px #ffffff24,
     0 2px 6px #0e08294d;
   color: white;
-  font-weight: 600;
 }
-nav a[aria-current] svg,
-nav a:hover svg {
-  color: white;
+nav a[aria-current] svg {
+  color: inherit;
 }
 .sidebar :focus-visible {
   outline-color: var(--accent);
