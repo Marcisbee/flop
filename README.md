@@ -24,6 +24,30 @@ reflects the code we still support in production.
 - Configurable OpenRouter AI workflows with durable review and action history
 - Go code generation for app schemas and frontend artifacts
 
+## Admin panel
+
+Open `/_` on a server using `MountDefaultHandlers`. On first use, follow
+the setup link printed by the demo to create a superadmin. Press **Ctrl+K**
+or **⌘K** to jump to a table or page. On phones, use the search icon.
+
+- [Overview](docs/admin/overview.png) shows live row counts and request activity when supported.
+- Star a table to add it to the sidebar or [mobile menu](docs/admin/mobile-navigation.png).
+  Select the table heading to switch tables.
+- In the [desktop grid](docs/admin/records.png), the first field stays visible as you scroll across columns.
+  Follow linked IDs to find the related record. Use the arrows in the editor to review adjacent records on the current page.
+- In **Columns**, hide or reorder fields and preview the first three visible fields shown
+  in [mobile summaries](docs/admin/mobile-rows.png). Tap a row to see all fields, inspect saved JSON or edit it.
+  Favorites and column layouts are saved in this browser for this site.
+- Search text fields or use **Filter** to build an expression such as
+  `published=true && title~"Flop"`. Press **Ctrl+S** or **⌘S** in the editor to save.
+- Archive a record to keep it recoverable. Delete removes it permanently.
+- In **Mail → Templates**, select a position in the subject or HTML body and pick a variable to insert it.
+
+Screenshots use sample data. The embedded panel loads all assets locally.
+The default admin file uploader accepts multipart requests up to 32 MiB,
+subject to the field's own size and type restrictions. Files attach after
+the row is created. If that step fails, retry in the editor to keep the same row.
+
 ## AI workflows
 
 Enable OpenRouter when creating the app. `OpenRouterAPIKey` falls back to the
@@ -39,7 +63,7 @@ app := flop.New(flop.Config{
 })
 ```
 
-Open **AI Workflows** in the admin panel to configure reusable automations.
+Open **Workflows** in the admin panel to configure reusable automations.
 Workflows support:
 
 - row insert/update, report, Discord, and manual triggers;
@@ -125,7 +149,7 @@ make -C examples/twitter-go-react dev
 
 - [deno.json](deno.json) remains only for benchmark helper tasks.
 - Some React demos ship checked-in browser assets so they can run without a root TypeScript runtime.
-- Generated admin HTML under `internal/server/` is refreshed via `go generate`.
+- Edit the templates and assets in `shared/admin/`, then run `go generate ./...` to rebuild the standalone HTML under `internal/server/`.
 
 ## Embedded application sessions
 

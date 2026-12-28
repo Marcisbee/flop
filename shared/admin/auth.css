@@ -1,0 +1,48 @@
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 14px;
+  background:
+    radial-gradient(ellipse at 50% 20%, var(--tint), transparent 72%),
+    radial-gradient(var(--line) 1px, transparent 1px) 0 0/19px 19px;
+}
+main {
+  max-width: 420px;
+  width: 100%;
+  padding: clamp(24px, 6vw, 40px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  box-shadow: 0 12px 50px #3426730c;
+}
+.brand {
+  font-size: 23px;
+  font-weight: 730;
+  letter-spacing: -1px;
+  color: var(--ink);
+  margin-bottom: 28px;
+}
+h1 {
+  font-size: 25px;
+  margin-bottom: 24px;
+}
+.field {
+  margin-bottom: 17px;
+}
+input,
+select,
+button {
+  min-height: 45px;
+}
+button {
+  width: 100%;
+  margin-top: 7px;
+}
+.hidden {
+  display: none;
+}
+.error {
+  margin: 14px 0 0;
+}

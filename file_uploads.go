@@ -2,6 +2,9 @@ package flop
 
 import (
 	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
 
 	"github.com/marcisbee/flop/internal/schema"
 	"github.com/marcisbee/flop/internal/storage"
@@ -35,4 +38,47 @@ func (d *Database) StoreFileForField(tableName, rowID, fieldName, filename strin
 		Mime: ref.Mime,
 		Size: ref.Size,
 	}, nil
+}
+
+func (p *EngineAdminProvider) AdminStoreFile(table, pk, field, filename string, data []byte) (*FileRef, error) {
+	if isAdminHiddenSystemTable(table) {
+		return nil, fmt.Errorf("system tables are engine-managed")
+	}
+	if ok, _, _ := p.DB.materializedStatus(table); ok {
+		return nil, fmt.Errorf("materialized table is read-only: %s", table)
+	}
+	t := p.DB.Table(table)
+	if t == nil {
+		return nil, fmt.Errorf("table not found: %s", table)
+	}
+	row, err := t.Get(pk)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, fmt.Errorf("row not found: %s", pk)
+	}
+	mime, _, _ := strings.Cut(http.DetectContentType(data), ";")
+	return p.DB.StoreFileForField(table, pk, field, filename, data, mime)
+}
+
+// AdminServeFile keeps previews private on applications without public file routes.
+func (p *EngineAdminProvider) AdminServeFile(w http.ResponseWriter, r *http.Request, path string) {
+	rel, ok := strings.CutPrefix(path, "_files/")
+	parts := strings.Split(rel, "/")
+	if !ok || len(parts) != 4 || isAdminHiddenSystemTable(parts[0]) {
+		http.NotFound(w, r)
+		return
+	}
+	for _, segment := range parts {
+		if !storage.IsSafePathSegment(segment) {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	if !p.DB.filePathIsCurrentlyReferenced(rel) {
+		http.NotFound(w, r)
+		return
+	}
+	servePolicyMediaFile(w, r, filepath.Join(p.DB.db.GetDataDir(), path))
 }
