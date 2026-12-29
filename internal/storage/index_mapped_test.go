@@ -144,3 +144,84 @@ func TestMultiIndexGetAllReturnsSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiIndexValidationChecksLookupAndOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.smidx")
+	base := NewMultiIndex()
+	for i, key := range []string{"a", "b", "c"} {
+		base.Add(key, schema.RowPointer{PageNumber: uint32(i)})
+	}
+	if err := WriteMappedMultiIndexFile(path, base); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := ReadMappedMultiIndexFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Clear()
+	idx.Delete("b", schema.RowPointer{PageNumber: 1})
+	idx.Add("a", schema.RowPointer{PageNumber: 3})
+	idx.Add("d", schema.RowPointer{PageNumber: 4})
+	var visited int
+	if !idx.Validate(func(k string, p schema.RowPointer) bool {
+		visited++
+		return k == map[uint32]string{0: "a", 2: "c", 3: "a", 4: "d"}[p.PageNumber]
+	}) || visited != 4 {
+		t.Fatalf("expected four live postings, visited %d", visited)
+	}
+
+	// Range still sees the same keys after swapping offsets, but a binary
+	// search can no longer resolve all of them.
+	offsets := idx.mapped.offsets
+	offsets[0], offsets[2] = offsets[2], offsets[0]
+	if idx.Validate(func(string, schema.RowPointer) bool { return true }) {
+		t.Fatal("accepted unreachable mapped key")
+	}
+}
+
+func TestMultiIndexRelocatePreservesCount(t *testing.T) {
+	for _, mapped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mapped=%t", mapped), func(t *testing.T) {
+			idx := NewMultiIndex()
+			stable := schema.RowPointer{PageNumber: 1}
+			a := schema.RowPointer{PageNumber: 2, SlotIndex: 1}
+			b := schema.RowPointer{PageNumber: 3, SlotIndex: 4}
+			idx.Add("shared", stable)
+			idx.Add("shared", a)
+			if mapped {
+				path := filepath.Join(t.TempDir(), "rows.smidx")
+				if err := WriteMappedMultiIndexFile(path, idx); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				idx, err = ReadMappedMultiIndexFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer idx.Clear()
+
+			const moves = 2049
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				from, to := a, b
+				for range moves {
+					idx.Relocate("shared", from, to)
+					from, to = to, from
+				}
+			}()
+			for range moves {
+				got := idx.GetAll("shared")
+				if len(got) != 2 || got[0] != stable || (got[1] != a && got[1] != b) {
+					<-done
+					t.Fatalf("partial relocation visible to reader: %v", got)
+				}
+			}
+			<-done
+			if got := idx.GetAll("shared"); !slices.Equal(got, []schema.RowPointer{stable, b}) {
+				t.Fatalf("unexpected postings after relocation: %v", got)
+			}
+		})
+	}
+}

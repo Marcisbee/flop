@@ -155,3 +155,21 @@ func FuzzMarshalObjectMatchesV2(f *testing.F) {
 		}
 	})
 }
+
+func FuzzValidValue(f *testing.F) {
+	for _, s := range []string{
+		"null", "true", "1.0", "1e999", " -1e-500 ", "1 2", "", "\"\xff\"",
+		`{"n":[0,1,2.0,-0,1.7976931348623157e308],"text":"雪"}`,
+		`{"n":[1e309]}`, `{"a":0,"\u0061":1}`, `["\uD800"]`,
+		`["Infinity","-Infinity","NaN"]`, `[{"a":1},{"a":1}]`, `[[]`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var value any
+		err := json.Unmarshal(data, &value)
+		if ValidValue(data) != (err == nil) {
+			t.Fatalf("validation disagrees with v2 for %q: %v", data, err)
+		}
+	})
+}

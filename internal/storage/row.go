@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 
 	json "github.com/marcisbee/flop/internal/jsonx"
 	"github.com/marcisbee/flop/internal/schema"
@@ -113,6 +114,34 @@ func appendField(buf []byte, value interface{}, kind schema.FieldKind) ([]byte, 
 
 // DeserializeRow decodes a binary row into a map.
 func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[string]interface{}, schemaVersion uint16, bytesRead int, err error) {
+	return deserializeRow(buf, offset, cs, nil)
+}
+
+// RowProjection decodes selected fields into a reusable map for one validation
+// pass. All fields are still checked, even when no values are requested.
+type RowProjection struct {
+	schema   *schema.CompiledSchema
+	selected []bool
+	row      map[string]any
+}
+
+func NewRowProjection(cs *schema.CompiledSchema, names ...string) *RowProjection {
+	p := &RowProjection{schema: cs, selected: make([]bool, len(cs.Fields))}
+	if len(names) > 0 {
+		p.row = make(map[string]any, len(names))
+		for i := range cs.Fields {
+			p.selected[i] = slices.Contains(names, cs.Fields[i].Name)
+		}
+	}
+	return p
+}
+
+// Decode returns a borrowed row valid only until the next call.
+func (p *RowProjection) Decode(buf []byte) (map[string]any, uint16, int, error) {
+	return deserializeRow(buf, 0, p.schema, p)
+}
+
+func deserializeRow(buf []byte, offset int, cs *schema.CompiledSchema, projection *RowProjection) (row map[string]interface{}, schemaVersion uint16, bytesRead int, err error) {
 	start := offset
 	if offset+3 > len(buf) {
 		return nil, 0, 0, ErrShortBuffer
@@ -123,10 +152,16 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 	fieldCount := int(buf[offset])
 	offset += 1
 
-	row = make(map[string]interface{}, fieldCount)
+	if projection == nil {
+		row = make(map[string]interface{}, fieldCount)
+	} else {
+		row = projection.row
+		clear(row)
+	}
 
 	for i := 0; i < fieldCount && i < len(cs.Fields); i++ {
-		field := cs.Fields[i]
+		field := &cs.Fields[i]
+		keep := projection == nil || projection.selected[i]
 		if offset >= len(buf) {
 			return nil, 0, 0, ErrShortBuffer
 		}
@@ -134,7 +169,9 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 		offset++
 
 		if tag == schema.TagNull {
-			row[field.Name] = nil
+			if keep {
+				row[field.Name] = nil
+			}
 			continue
 		}
 		if expected := schema.FieldTypeTag(field.Kind); tag != expected {
@@ -151,22 +188,28 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 			if offset+int(length) > len(buf) {
 				return nil, 0, 0, ErrShortBuffer
 			}
-			row[field.Name] = string(buf[offset : offset+int(length)])
+			if keep {
+				row[field.Name] = string(buf[offset : offset+int(length)])
+			}
 			offset += int(length)
 
 		case schema.TagNumber:
 			if offset+8 > len(buf) {
 				return nil, 0, 0, ErrShortBuffer
 			}
-			bits := binary.LittleEndian.Uint64(buf[offset : offset+8])
-			row[field.Name] = math.Float64frombits(bits)
+			if keep {
+				bits := binary.LittleEndian.Uint64(buf[offset : offset+8])
+				row[field.Name] = math.Float64frombits(bits)
+			}
 			offset += 8
 
 		case schema.TagInteger:
 			if offset+4 > len(buf) {
 				return nil, 0, 0, ErrShortBuffer
 			}
-			row[field.Name] = int32(binary.LittleEndian.Uint32(buf[offset : offset+4]))
+			if keep {
+				row[field.Name] = int32(binary.LittleEndian.Uint32(buf[offset : offset+4]))
+			}
 			offset += 4
 
 		case schema.TagBoolean:
@@ -176,7 +219,9 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 			if buf[offset] > 1 {
 				return nil, 0, 0, fmt.Errorf("invalid boolean encoding: %d", buf[offset])
 			}
-			row[field.Name] = buf[offset] == 1
+			if keep {
+				row[field.Name] = buf[offset] == 1
+			}
 			offset++
 
 		case schema.TagJson, schema.TagFileSingle, schema.TagFileMulti:
@@ -186,16 +231,24 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 			length := binary.LittleEndian.Uint32(buf[offset : offset+4])
 			offset += 4
 			if length == 0 {
-				row[field.Name] = nil
+				if keep {
+					row[field.Name] = nil
+				}
 			} else {
 				if offset+int(length) > len(buf) {
 					return nil, 0, 0, ErrShortBuffer
 				}
-				var v interface{}
-				if err := json.Unmarshal(buf[offset:offset+int(length)], &v); err != nil {
-					return nil, 0, 0, fmt.Errorf("invalid JSON field: %w", err)
+				data := buf[offset : offset+int(length)]
+				// For invalid input use the ordinary decoder to preserve the error.
+				if keep || !json.ValidValue(data) {
+					var v interface{}
+					if err := json.Unmarshal(data, &v); err != nil {
+						return nil, 0, 0, fmt.Errorf("invalid JSON field: %w", err)
+					}
+					if keep {
+						row[field.Name] = v
+					}
 				}
-				row[field.Name] = v
 			}
 			offset += int(length)
 
@@ -205,7 +258,10 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 			}
 			count := binary.LittleEndian.Uint16(buf[offset : offset+2])
 			offset += 2
-			arr := make([]interface{}, 0, count)
+			var arr []interface{}
+			if keep {
+				arr = make([]interface{}, 0, count)
+			}
 			for j := 0; j < int(count); j++ {
 				if offset+2 > len(buf) {
 					return nil, 0, 0, ErrShortBuffer
@@ -215,10 +271,14 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 				if offset+int(length) > len(buf) {
 					return nil, 0, 0, ErrShortBuffer
 				}
-				arr = append(arr, string(buf[offset:offset+int(length)]))
+				if keep {
+					arr = append(arr, string(buf[offset:offset+int(length)]))
+				}
 				offset += int(length)
 			}
-			row[field.Name] = arr
+			if keep {
+				row[field.Name] = arr
+			}
 
 		case schema.TagVector:
 			if offset+2 > len(buf) {
@@ -226,16 +286,18 @@ func DeserializeRow(buf []byte, offset int, cs *schema.CompiledSchema) (row map[
 			}
 			count := binary.LittleEndian.Uint16(buf[offset : offset+2])
 			offset += 2
-			vec := make([]interface{}, 0, count)
-			for j := 0; j < int(count); j++ {
-				if offset+8 > len(buf) {
-					return nil, 0, 0, ErrShortBuffer
-				}
-				bits := binary.LittleEndian.Uint64(buf[offset : offset+8])
-				vec = append(vec, math.Float64frombits(bits))
-				offset += 8
+			if int(count) > (len(buf)-offset)/8 {
+				return nil, 0, 0, ErrShortBuffer
 			}
-			row[field.Name] = vec
+			if keep {
+				vec := make([]interface{}, count)
+				for j := range vec {
+					bits := binary.LittleEndian.Uint64(buf[offset+j*8:])
+					vec[j] = math.Float64frombits(bits)
+				}
+				row[field.Name] = vec
+			}
+			offset += int(count) * 8
 
 		default:
 			return nil, 0, 0, fmt.Errorf("invalid field type tag: %d", tag)
